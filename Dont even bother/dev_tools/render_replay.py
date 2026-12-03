@@ -33,6 +33,7 @@ class ReplayControls:
         self.move = 0
         self.jump = False
         self.jump_edge = False
+        self.dash_edge = False
         self.pressed = set()
         self.released = set()
 
@@ -49,7 +50,7 @@ class ReplayControls:
         return False
 
     def was_pressed(self, action):
-        return action == "jump" and self.jump_edge
+        return (action == "jump" and self.jump_edge) or (action == "dash" and self.dash_edge)
 
     def consume(self, action):
         return False

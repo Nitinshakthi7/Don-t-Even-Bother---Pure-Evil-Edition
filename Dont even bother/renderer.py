@@ -10,10 +10,11 @@ import math
 
 import pygame
 
-from settings import TILE, VIRTUAL_W, VIRTUAL_H, THEMES, BLOOD
-from graphics import TileArt, Background, make_light_mask
+from settings import TILE, VIRTUAL_W, VIRTUAL_H, THEMES, BLOOD, GOLD, INK
+from graphics import TileArt, Background, make_light_mask, draw_text
 from particles import AmbientField
 from traps import CrumbleBlock
+from utils import spot_cells
 
 PAGE = 1024
 
@@ -74,6 +75,11 @@ class PagedLayer:
 class WorldRenderer:
     def __init__(self, world):
         self.world = world
+        self.heat = []                # saved deaths as (col, row, deaths), see set_heat
+        self.heat_top = 0
+        self.heat_tiles = {}          # alpha -> a red tile, built once rather than every frame
+        self.revealed = set()         # (col, row, char) troll tiles the narrator gave away, see draw_revealed
+        self.force_dark = False       # the lights-out mutator: dark whatever the level says
         self.theme = THEMES[world.defn.theme]
         self.art = LevelArt(self.theme, world)
         self.background = Background(self.theme, seed=world.defn.number * 17)
@@ -116,7 +122,7 @@ class WorldRenderer:
 
     def update(self, dt):
         self.ambient.update(dt)
-        target = 1.0 if self.world.dark else 0.0
+        target = 1.0 if self.world.dark or self.force_dark else 0.0
         self.dark_amount += (target - self.dark_amount) * min(1.0, dt * 6)
 
     # ------------------------------------------------------------ drawing
@@ -209,6 +215,34 @@ class WorldRenderer:
                 px = r.x + (seed * 37 + t * ux * 260) % max(1, r.w)
                 py = r.y + (seed * 53 + t * uy * 260) % max(1, r.h)
                 pygame.draw.line(surface, (220, 240, 255), (px, py), (px - ux * 18, py - uy * 18), 2)
+
+    def draw_revealed(self, surface, cam, t):
+        """Troll tiles the narrator gave away after you kept dying beside them: a pulsing gold
+        outline and a "!" - the same gold as every other reveal. The trap itself is unchanged."""
+        width = 2 + int(max(0.0, math.sin(t * 5)) * 2)
+        for c, r, _ in self.revealed:
+            sx, sy = c * TILE - cam[0], r * TILE - cam[1]
+            if -TILE < sx < VIRTUAL_W and -TILE < sy < VIRTUAL_H:
+                pygame.draw.rect(surface, GOLD, (sx + 2, sy + 2, TILE - 4, TILE - 4), width, border_radius=6)
+                draw_text(surface, "!", (sx + TILE // 2, sy + TILE // 2), 26, GOLD, "display", shadow=INK)
+
+    def set_heat(self, spots):
+        """Read the level's saved deaths per tile. Only a death changes them, so this runs then
+        (and on entering the level), not every frame."""
+        self.heat = spot_cells(spots)
+        self.heat_top = max((d for _, _, d in self.heat), default=0)
+
+    def draw_heat(self, surface, cam):
+        """Deaths from every session as faint red tiles - the redder, the more you died there."""
+        for c, r, deaths in self.heat:
+            sx, sy = c * TILE - cam[0], r * TILE - cam[1]
+            if -TILE < sx < VIRTUAL_W and -TILE < sy < VIRTUAL_H:
+                alpha = 20 + int(60 * deaths / self.heat_top) // 10 * 10
+                tile = self.heat_tiles.get(alpha)
+                if tile is None:
+                    tile = self.heat_tiles[alpha] = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
+                    tile.fill((*BLOOD, alpha))
+                surface.blit(tile, (sx, sy))
 
     def draw_death_markers(self, surface, cam, markers, t):
         for i, (x, y) in enumerate(markers):

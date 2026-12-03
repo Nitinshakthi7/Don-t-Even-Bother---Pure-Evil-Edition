@@ -15,8 +15,9 @@ import tempfile
 
 import pygame
 
-from settings import VIRTUAL_W, VIRTUAL_H, FPS_CAP, GAME_TITLE, GAME_SUBTITLE
+from settings import VIRTUAL_W, VIRTUAL_H, FPS_CAP, GAME_TITLE, GAME_SUBTITLE, TELEMETRY_FILE
 from utils import SaveManager
+from telemetry import Telemetry
 from controls import Controls
 from audio import AudioManager
 from graphics import make_vignette, make_grain_frames
@@ -28,6 +29,8 @@ class Game:
     def __init__(self, windowed=False, unlock_all=False, start_level=None, save_path=None):
         self.levels = LEVELS
         self.save = SaveManager(len(self.levels), path=save_path, unlock_all=unlock_all)
+        # a throwaway save (demo, tests, replay renders) means a throwaway run: nothing is logged
+        self.telemetry = Telemetry(None if save_path else TELEMETRY_FILE)
         self.session_death_spite = 0   # dying only pays up to a cap each session
         if windowed:
             self.save.settings["fullscreen"] = False
@@ -37,13 +40,16 @@ class Game:
         self.clock = pygame.time.Clock()
         self.running = True
 
-        self.controls = Controls()
+        self.controls = Controls(self.save.settings.get("keys"))
         self.audio = AudioManager(self.save.settings)
         self.vignette = make_vignette(VIRTUAL_W, VIRTUAL_H)
         self.grain = make_grain_frames()
         self.grain_index = 0
         self.demo = False
         self.markers = {}            # death markers per (difficulty, level), kept for the whole session
+        self.coward_offered = set()  # levels the Director already offered Coward Mode on, this session
+        self.act_run = None          # a speedrun of the current act in progress (speedrun.ActRun)
+        self.bribed = None           # (difficulty, level) whose narrator you paid off, until you play another
         self.session_deaths = 0
         self.save_timer = 0.0
 
@@ -140,6 +146,7 @@ class Game:
                 self.save_timer = 0.0
                 self.save.flush()
 
+        self.scenes.leave_all(None)          # closing the window mid-level counts as leaving it
         self.save.save()
         pygame.quit()
 
@@ -147,7 +154,7 @@ class Game:
 def main():
     parser = argparse.ArgumentParser(description=f"{GAME_TITLE} - {GAME_SUBTITLE}")
     parser.add_argument("--windowed", action="store_true", help="start in a window instead of fullscreen")
-    parser.add_argument("--level", type=int, help="jump straight into a level (1-10)")
+    parser.add_argument("--level", type=int, help=f"jump straight into a level (1-{len(LEVELS)})")
     parser.add_argument("--unlock-all", action="store_true", help="unlock every level")
     parser.add_argument("--demo", action="store_true", help="watch the game play every level by itself")
     parser.add_argument("--brutal", action="store_true", help="with --demo: watch the Brutal runs")

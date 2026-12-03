@@ -10,7 +10,7 @@ import pygame
 from settings import (PLAYER_W, PLAYER_H, RUN_SPEED, GROUND_ACCEL, GROUND_DECEL, AIR_ACCEL,
                       AIR_DECEL, GRAVITY, FALL_GRAVITY_MULT, MAX_FALL_SPEED, JUMP_VELOCITY,
                       JUMP_CUT_MULT, COYOTE_TIME, JUMP_BUFFER_TIME, PLAYER_BODY, PLAYER_OUTLINE,
-                      PLAYER_SCARF, INK)
+                      PLAYER_SCARF, INK, DOUBLE_JUMP_MULT, DASH_SPEED, DASH_TIME, DASH_COOLDOWN)
 from utils import approach, damp, clamp
 import cosmetics
 from cosmetics import DEFAULT as DEFAULT_SKIN
@@ -47,6 +47,11 @@ class Player:
         self.jump_held = False
         self.jumping = False          # true while rising from a jump (so we can cut it)
         self.spring_lock = False      # spring launches cannot be cut short
+        # unlockable tools (only use_tools reads these, and only with a tool on)
+        self.air_jump = self.air_dash = True     # one of each left until you land
+        self.dashing = False
+        self.dash_time = self.dash_cooldown = 0.0
+        self.dash_dir = 1
         # visual-only state
         self.squash_x = self.squash_y = 1.0
         self.run_phase = 0.0
@@ -125,6 +130,40 @@ class Player:
         g = GRAVITY * (FALL_GRAVITY_MULT if self.vy > 0 else 1.0)
         self.vy = min(self.vy + g * dt, MAX_FALL_SPEED)
         return jumped
+
+    # ------------------------------------------------------------ unlockable tools
+    def use_tools(self, dt, tools, jumped, jump_pressed, dash_pressed, landing):
+        """Double jump and dash, applied on top of control(). The World only calls this with a tool
+        on. The ordinary jump always comes first: `jumped` means it just fired, and `landing()` that a
+        press now would still be buffered on touchdown. Returns (air jumped, dash started)."""
+        air_jumped = dashed = False
+        self.dash_cooldown = max(0.0, self.dash_cooldown - dt)
+        if ("double_jump" in tools and jump_pressed and not jumped and not self.on_ground
+                and self.air_jump and not landing()):
+            self.vy = -JUMP_VELOCITY * DOUBLE_JUMP_MULT
+            self.jump_buffer = 0.0
+            self.air_jump = self.spring_lock = False
+            self.jumping = True              # let go early for a small one, like any jump
+            self.squash_x, self.squash_y = 0.7, 1.35
+            air_jumped = True
+        if "dash" in tools:
+            if (dash_pressed and self.air_dash and not (jumped or air_jumped or self.dashing)
+                    and self.dash_cooldown < dt / 2):
+                self.dashing, self.air_dash, self.spring_lock = True, False, False
+                self.dash_dir = self.facing
+                self.dash_time, self.dash_cooldown = DASH_TIME, DASH_COOLDOWN
+                self.squash_x, self.squash_y = 1.4, 0.7
+                dashed = True
+            if self.dashing:
+                # it ran out, or a jump or a spring took over: either way, back to running speed
+                if jumped or air_jumped or self.spring_lock or self.dash_time < dt / 2:
+                    self.dashing = False
+                    self.vx = clamp(self.vx, -RUN_SPEED, RUN_SPEED)
+                else:
+                    self.dash_time -= dt
+                    self.vx, self.vy = self.dash_dir * DASH_SPEED, 0.0
+                    self.jumping = False
+        return air_jumped, dashed
 
     def launch(self, velocity):
         """Used by springs."""

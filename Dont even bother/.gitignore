@@ -1,6 +1,11 @@
 # Local save so GitHub users start fresh
 rage_save*.json
 rage_save.json.tmp
+rage_telemetry*.jsonl
+share_code.txt
+gallery/
+packs/my_levels.json
+packs/*.tmp
 
 # Python build junk
 __pycache__/

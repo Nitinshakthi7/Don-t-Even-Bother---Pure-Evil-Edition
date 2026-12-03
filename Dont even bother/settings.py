@@ -14,6 +14,7 @@ VERSION = "2.0.0"
 # ---------------------------------------------------------------- paths
 BASE_PATH = os.path.dirname(os.path.abspath(__file__))
 SAVE_FILE = os.path.join(BASE_PATH, "rage_save.json")
+TELEMETRY_FILE = os.path.join(BASE_PATH, "rage_telemetry.jsonl")   # local only, see telemetry.py
 
 # ---------------------------------------------------------------- display
 # The whole game is drawn on a fixed 1280x720 canvas. pygame.SCALED then
@@ -55,6 +56,21 @@ HIDDEN_SPIKE_RANGE = 0.6       # tiles between spike and player centre
 HIDDEN_SPIKE_HEIGHT = 1.5      # tiles above the spike that still trigger it
 DROP_GRAVITY = 4000
 DEFAULT_ARROW_SPEED = 14       # tiles per second
+# the trap pack (practice rooms 215+ only, for now)
+MEMORY_SHOW_TIME = 1.5         # a memory floor shows itself this long after every (re)spawn. Then it doesn't
+ORACLE_LEAD_CAP = 3            # tiles: the furthest ahead of you an oracle will aim
+LEARNER_MEMORY = 3             # a learner listens to your last 3 jumps (so up to 2 gaps)
+LEARNER_GAPS = (0.3, 2.0)      # seconds between two jumps that count as a rhythm; anything else is noise
+LEARNER_HOP = 0.75             # a learner's jump, as a share of yours (about 2 tiles high)
+
+# ---------------------------------------------------------------- unlockable tools
+# Extra moves, handed over by awards (achievements.py), never sold. No level needs one, and with
+# none switched on the physics is exactly the game as designed.
+TOOLS = ("double_jump", "dash")
+DOUBLE_JUMP_MULT = 0.85        # the one extra mid-air jump, as a share of JUMP_VELOCITY
+DASH_SPEED = RUN_SPEED * 2.5   # a short flat burst, gravity paused...
+DASH_TIME = 0.15               # ...for this long (about 3 tiles)
+DASH_COOLDOWN = 0.35           # from one dash's start to the next. One per airtime on top of that
 
 # ---------------------------------------------------------------- difficulty
 # Brutal changes the rules everywhere on top of extra traps in the maps.
@@ -106,6 +122,12 @@ PAYOUT = {
     "best_time": 15,        # a new personal best on a level you had already cleared
     "act": 150,             # finishing a whole act
     "death": 1,             # a pity payment, capped per session (see below)
+    "bribe": 50,            # what it costs to shut the narrator up for the rest of a level (a sink)
+}
+BRIBE_LINES = {
+    "offer": "BRIBE THE NARRATOR ({cost} {currency})",
+    "paid": "NARRATOR BRIBED",
+    "broke": "BRIBE: {need} {currency} SHORT. HA.",
 }
 FEW_DEATHS = 3
 DEATH_PAYOUT_CAP = 30       # so farming deaths is never worth it
@@ -218,6 +240,27 @@ DEFAULT_SETTINGS = {
     "film_grain": True,
     "streamer_mode": False,
     "auto_hop": True,
+    "show_hitboxes": False,         # pause menu: outline the player and what can kill you
+    # Coward Mode (Settings > Coward Mode). Achievements still count; the narrator notices.
+    "assist_speed": 1.0,            # one of COWARD_SPEEDS
+    "assist_shields": 0,            # hits soaked per attempt, one of COWARD_SHIELDS
+    "assist_checkpoints": False,    # Brutal keeps its checkpoints
+    # Accessibility (Settings > Accessibility)
+    "colorblind": False,            # shape cues on traps that only colour told apart
+    "text_scale": 1.0,              # narrator lines and taunts, one of TEXT_SCALES
+    "keys": {},                     # action -> key code, for the actions in controls.REBINDABLE
+    "tools": [],                    # the TOOLS switched on (only honoured once their award is earned)
+}
+TEXT_SCALES = (1.0, 1.25, 1.5)
+KEY_LABELS = {"left": "Move left", "right": "Move right", "jump": "Jump", "pause": "Pause",
+              "restart": "Back to checkpoint", "dash": "Dash",
+              "up": "Menu up", "down": "Menu down", "confirm": "Confirm"}   # menu keys: not rebindable, but taken
+ACCESS_LINES = {
+    "listening": "Press a key for {action}. ESC cancels.",
+    "taken": "{key} already does {action}. Pick another.",
+    "reserved": "Not that one. ESC, BACKSPACE and F11 belong to the game. Forever.",
+    "unknown": "The game has no idea what that key is. Neither do you, probably.",
+    "reset": "Keys back to normal. Like nothing happened.",
 }
 
 # ---------------------------------------------------------------- taunts
@@ -252,6 +295,9 @@ TAUNTS_BY_CAUSE = {
     "laser": ["It flickered first. It always flickers first.", "Zapped.", "Timing. Look it up.", "Crispy."],
     "echo": ["Killed by your own past.", "Your shadow caught up.", "You were your own worst enemy. Literally.",
              "Should've moved faster than yourself."],
+    # the finales' clock. Not part of the all-causes award (achievements.ALL_CAUSES leaves it out)
+    "time": ["Time's up. So is your dignity.", "The clock won. The clock always wins.", "Too slow. Shocking.",
+             "Out of time. Out of excuses.", "Tick tock. That was the sound of you losing."],
 }
 
 # The narrator remembers where you keep dying (deaths within ~1.5 tiles of each other)
@@ -275,6 +321,176 @@ RETURN_LINES = [
     (40, "Welcome back. {n} deaths here so far."),
     (15, "Oh, it's you again."),
 ]
+
+# The narrator also remembers across sessions: deaths on the same tile (or the ones
+# next to it), and what keeps killing you on this level. {n} is the real count.
+SPOT_COUNT_TAUNTS = [
+    "You've died here {n} times. The floor knows your name.",
+    "{n} deaths on this exact spot. I'm keeping count. Obviously.",
+    "That's {n} times right here. We could name the tile after you.",
+    "{n}. Same spot. Have you considered... not?",
+    "Death number {n} on this tile. It's basically your house now.",
+]
+SPOT_COUNT_CHANCE = 0.4            # how often a saved spot count beats the usual taunt
+CAUSE_COUNT_TAUNTS = [
+    "Score on this level: {what} {n}, you 0.",
+    "That's {n} times {what} got you here. Learning is optional, I see.",
+    "{n} deaths to {what} on this level. Is this a fan thing?",
+    "{what}, {n} times. You'd think you'd notice by now.",
+]
+CAUSE_COUNT_CHANCE = 0.25
+CAUSE_COUNT_FROM = 5               # only once a cause has got you this many times on the level
+CAUSE_NAMES = {
+    "spike": "spikes", "hidden": "hidden spikes", "saw": "saws", "crush": "falling blocks",
+    "fall": "gravity", "fake_goal": "fake doors", "arrow": "arrows", "enemy": "the locals",
+    "orb": "sentries", "laser": "lasers", "echo": "your own shadow", "restart": "the restart button",
+    "time": "the clock",
+}
+
+# One-off lines the narrator says when something happens
+CHECKPOINT_LINE = "Checkpoint. Don't get used to it."
+FAKE_CHECKPOINT_LINE = "It lied. They do that now."
+KEY_LINE = "Got the key. The door is open. Probably."
+ECHO_LINE = "Something is following you."
+QUIT_LINES = [                     # the title screen's quit dialog; {n} = lifetime deaths
+    (10, "{n} deaths and you're giving up? Fair, honestly."),
+    (0, "Leaving already? {n} deaths is barely a warm-up."),
+]
+
+# ---------------------------------------------------------------- coward mode
+# Only the level gets easier: the World still steps at FIXED_DT, so a slow game is the same game.
+COWARD_SPEEDS = (1.0, 0.85, 0.7, 0.5)
+COWARD_SHIELDS = (0, 1, 2, 3)
+SHIELD_TIME = 1.0                  # seconds you can't be hurt after a shield breaks
+UNSHIELDED = {"fall", "crush", "restart", "fake_goal", "time"}   # a shield can't save you from these
+COWARD_TAUNTS = [
+    "Even with training wheels. Wow.",
+    "Coward Mode, and still dying. Impressive.",
+    "The baby gate didn't help, huh?",
+    "Slow motion. Shields. Still this.",
+]
+COWARD_TAUNT_CHANCE = 0.3
+COWARD_SUBTITLE = "Achievements still count. My respect doesn't."
+COWARD_OFFER_LINE = "Want the baby gate? Settings, Coward Mode. No shame. Some shame."
+COWARD_RESTART_LINE = "Coward Mode changed. Starting over. Obviously."
+SHIELD_LINE = "Shield gone. {n} left. Coward."
+
+# ---------------------------------------------------------------- the troll gives in
+# After dying on the same spot three times in a session, the narrator marks the troll tiles
+# near it (Normal only - Brutal doesn't do hints). Nothing about the trap changes.
+TROLL_TILES = set("hxci~X")       # hidden spike, fake / cracked / invisible block, fake wall, fake door
+TROLL_RADIUS = 3                   # tiles around the spot you keep dying on
+TROLL_REVEAL_LINES = [
+    "Fine. There. Happy?",
+    "Okay, okay. It's right there. Look.",
+    "One hint. Don't get used to it.",
+    "Marked it for you. That's the most help you'll ever get.",
+]
+
+HIDDEN_AWARD_TEXT = "Hidden. Keep suffering and you'll find it."
+
+# ---------------------------------------------------------------- tools (the awards screen's third page)
+TOOL_NAMES = {"double_jump": "DOUBLE JUMP", "dash": "DASH"}
+TOOL_HINTS = {"double_jump": "Press jump again in mid-air. Once per airtime. You'll waste it.",
+              "dash": "{keys} or pad X: a short burst. One per airtime. Mostly into spikes."}
+TOOL_LINES = {
+    "subtitle": "Extra help, for people who clearly need it.",
+    "rules": "Clears still count. Records don't: no bests, no ghost, no board, no medals. Races ignore tools.",
+    "earned": "UNLOCKED BY {award}",
+    "locked": "LOCKED  \u00b7  EARN {award}: {how}",
+    "refused": "Earn {award} first. Nothing here is free.",
+    "on": "{tool} ON. Training wheels with extra steps.",
+    "off": "{tool} OFF. Brave. Stupid, but brave.",
+    "hud": "TOOLS: {tools}",
+    "reward": "UNLOCKS {tool}",
+    "run": "TOOLS ON  \u00b7  NO BEST, NO GHOST, NO MEDAL. OBVIOUSLY.",
+}
+
+# ---------------------------------------------------------------- runs, records and replays
+BOARD_SIZE = 5                     # fastest clean runs kept per level (your local leaderboard)
+# a clean run (from the level start, no Coward Mode) earns a medal against the bot's par
+MEDALS = ((1.0, "GOLD"), (1.25, "SILVER"), (1.5, "BRONZE"))      # within par x this
+DEATH_GALLERY_SIZE = 30            # latest deaths kept as replayable clips
+GIF_SECONDS = 4                    # how much of a death clip goes in its GIF
+GALLERY_LINES = {
+    "empty": "Nothing here yet. Go die. You're good at it.",
+    "damaged": "That clip is damaged. Like you.",
+    "rendering": "Rendering your shame...",
+    "code_saved": "Code copied. Go shame yourself publicly.",
+    "code_file": "No clipboard here. The code is in share_code.txt. Go shame yourself publicly.",
+    "gif_saved": "Saved gallery/{name}",
+    "no_pillow": "No Pillow, no GIF. pip install pillow. Or don't.",
+    "failed": "Couldn't do it. The universe is merciful.",
+}
+LIVESPLIT_PORT = 16834             # LiveSplit: right click > Control > Start TCP Server
+
+# ---------------------------------------------------------------- mutators, the daily, practice
+# Mutators replay a level you've cleared with one rule changed. None of them touches the
+# simulation's rules (mirror flips your input and the picture, lights-out is drawing only,
+# one life restarts the level when you die), so a mutator run is proven like any clean run.
+MUTATORS = ("one_hit", "mirror", "dark")
+MUTATOR_NAMES = {"one_hit": "ONE LIFE", "mirror": "MIRROR", "dark": "LIGHTS OUT"}
+MUTATOR_HINTS = {"one_hit": "die once, start over. The clock too.",
+                 "mirror": "left is right. Right is wrong.",
+                 "dark": "you, a small light, and regret."}
+MUTATOR_LINES = {
+    "locked": "Today's daily is level {n}. You haven't beaten it yet. Embarrassing.",
+    "none": "Pick a mutator first. 1, 2 or 3. It's not hard. Well. It is.",
+    "empty": "Clear a level first. Mutators are for levels you've beaten. Allegedly.",
+}
+PRACTICE_HINT = "NEW HERE: {trap}  ·  P  practice it first"
+# the act finales (bonus.FINALES): one timed level per act, off the books but for your best time
+FINALE_LINES = {
+    "menu": "beat the clock. You won't.",
+    "subtitle": "One per act. One clock. It isn't on your side.",
+    "card": "{act} FINALE",
+    "limit": "LIMIT {time}",
+    "best": "BEST {time}",
+    "no_best": "BEST  -",
+    "locked": "CLEAR LEVEL {n:02d} FIRST",
+    "rules": "{mode}  ·  FROM THE START, NO COWARD MODE, NO TOOLS, OR IT DOESN'T COUNT",
+    "record": "FINALE BEST {time}",
+}
+
+# ---------------------------------------------------------------- players' levels (packs.py, editor.py)
+PACK_LINES = {
+    "subtitle": "Levels other people made. Worse than ours. Somehow.",
+    "empty": "No packs yet. Press E and build your own misery.",
+    "skipped": "Skipped {file}: {why}.",
+    "copied": "Code copied. Go ruin someone's evening.",
+    "copied_file": "No clipboard here. The code is in share_code.txt. Spread the misery.",
+    "copy_failed": "Couldn't copy it. The universe is merciful.",
+    "nothing": "Nothing to paste. Copy a code first. Or don't.",
+    "bad": "{why}. Nice try.",
+}
+# "proven": a recorded run really beats the level (the editor's test-play, or a pack's proof)
+PROOF_LINES = {"kept": "PROVEN  ·  NOW YOU CAN SAVE IT",
+               "none": "NOT PROVEN  ·  START TO FINISH, NO COWARD MODE, NO TOOLS",
+               "saved": "PROVEN  ·  SAVED", "yes": "PROVEN", "no": "NOT PROVEN"}
+EDITOR_LINES = {
+    "beat_it": "Beat it first. Coward.",
+    "saved": "Saved to packs/{file}. Now nobody can stop you.",
+    "too_long": "That took over {minutes} minutes. A proof can't. Be quicker.",
+    "invalid": "{why}. Fix it.",
+    "proof_lost": "You changed it. Prove it again.",
+    "proved": "Fine. It's beatable. S saves it.",
+    "already": "Already saved. Once is plenty.",
+    "save_failed": "Couldn't save: {why}. Tragic.",
+    "no_write": "the disk said no",
+    "unsaved": "Unsaved changes. ESC again to bin them. Like your last attempt.",
+    "width": "Between {lo} and {hi} wide. Rules are rules.",
+    "title": "LEVEL EDITOR",
+    "bar": "{theme}  ·  {width} WIDE",
+    "cursor": "COL {col}  ROW {row}",
+    "mouse": "MOUSE  left paint  ·  right erase  ·  wheel tile",
+    "tagline": "HOMEMADE. NOT QUALITY CHECKED.",
+    "intro": "Someone made this. On purpose.",
+}
+EDITOR_NAMES = ("Untitled Suffering", "Free Real Estate", "Pain, Mostly", "A Bad Idea", "Nobody Asked For This")
+
+# ---------------------------------------------------------------- the director
+# A level you keep rage-quitting gets a shorter respawn and a quieter narrator. Never on Brutal.
+EASED_RESPAWN = 0.5                # respawn delay multiplier once you've rage-quit a level
 
 MILESTONES = {
     10: "10 deaths. Just warming up?",

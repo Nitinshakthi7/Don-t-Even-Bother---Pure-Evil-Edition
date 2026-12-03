@@ -279,6 +279,52 @@ def echo_start(delay=1.6):
     return trigger_chunk([("echo", delay)], width=6)
 
 
+# ============================================================== the trap pack (practice rooms 215+ only, so far)
+def memory_bridge():
+    """A bridge you only see for a moment after you spawn. Two tiles of it were never there."""
+    return Chunk(bottom(R(13), "##MMM..MMMM##", ("##" + "." * 9 + "##", 2)))
+
+
+def memory_island():
+    """island(), but the pillar in the middle is a memory."""
+    return Chunk(bottom(R(13), ("###...M...###", 3)))
+
+
+def plate_wall():
+    """A wall too tall to jump, and a plate in the floor before it. It opens the wall. This time."""
+    wall = R(10, (6, "3"))
+    return Chunk(bottom(wall, wall, wall, wall, wall, "###p######", ("#" * 10, 2)),
+                 legend={"p": ("plate", "3", True, "vanish")})
+
+
+def plate_bridge():
+    """A pit too wide to jump. A plate before it brings a bridge out of nowhere."""
+    return Chunk(bottom(R(12), "#p##" + "g" * 6 + "##", ("####" + "." * 6 + "##", 2)),
+                 legend={"p": ("plate", "2", True, "appear"), "g": ("block", "2", False)})
+
+
+def plate_drop():
+    """The same plate, the same bridge. This one drops it. Jump the plate."""
+    return Chunk(bottom(R(13), "##p##" + "1" * 6 + "##", ("#####" + "1" * 6 + "##", 2)),
+                 legend={"p": ("plate", "1", True, "drop")})
+
+
+def liar():
+    """A checkpoint that saves nothing (Normal only), then a pit and a spike so you find out."""
+    return Chunk(bottom(R(14, (2, "C"), (10, "^")), *floor(14, gaps=(6, 7, 8))))
+
+
+def oracle_alley():
+    """Two low eyes that aim where you're going. Run straight through at full speed and they don't
+    miss (plain sentries here would). Slow down, speed up, or stop under them."""
+    return Chunk(bottom(R(24, (16, "O")), R(24, (9, "O")), R(24), R(24, (4, "^"), (20, "^")), *floor(24)))
+
+
+def learner_lane():
+    """Three spikes to hop, five tiles apart - a nice steady beat - then something that was listening."""
+    return Chunk(bottom(R(22, (3, "^"), (8, "^"), (13, "^"), (18, "N")), *floor(22)))
+
+
 # ============================================================== the eight runs
 ACT2 = [
     build_horizontal(11, "Warm Welcome", "YOU THOUGHT THAT WAS HARD?", "neon", [

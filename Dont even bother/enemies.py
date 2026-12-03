@@ -8,6 +8,8 @@
 #   |   |-- Mimic                jumps every time YOU jump
 #   |   |-- Swooper              hangs from the ceiling and dive-bombs you
 #   |   |-- Sentry               a floating eye that shoots at where you are
+#   |   |   `-- Oracle           ...at where you're going to be
+#   |   |-- Learner              learns your jump rhythm and hops on it
 #   |   `-- Echo                 your own shadow, replaying your moves a moment later
 #   |-- Orb                      a shot from a Sentry or Cannon
 #   |-- Laser                    fires a beam on a fixed rhythm (flickers first)
@@ -22,7 +24,8 @@ from abc import abstractmethod
 
 import pygame
 
-from settings import TILE, GRAVITY, JUMP_VELOCITY, MAX_FALL_SPEED, INK, PAPER, BLOOD, GOLD, STEEL, STEEL_DARK
+from settings import (TILE, GRAVITY, JUMP_VELOCITY, MAX_FALL_SPEED, INK, PAPER, BLOOD, GOLD, STEEL, STEEL_DARK,
+                      ORACLE_LEAD_CAP, LEARNER_MEMORY, LEARNER_GAPS, LEARNER_HOP)
 from traps import Hazard, rect_overlap
 
 
@@ -280,9 +283,149 @@ class Sentry(Enemy):
         pygame.draw.circle(surface, INK, (int(ix), int(iy)), 4)
         if self.charging and int(t * 20) % 2:
             pygame.draw.circle(surface, BLOOD, (cx, cy), 20, 2)
+        if self.charging and getattr(art, "colorblind", False):     # a "!" sign: about to fire, without relying on red
+            pygame.draw.polygon(surface, INK, [(cx, cy - 48), (cx - 13, cy - 24), (cx + 13, cy - 24)])
+            pygame.draw.polygon(surface, (255, 255, 255), [(cx, cy - 44), (cx - 9, cy - 27), (cx + 9, cy - 27)])
+            pygame.draw.line(surface, INK, (cx, cy - 39), (cx, cy - 33), 2)
+            pygame.draw.rect(surface, INK, (cx - 1, cy - 31, 2, 2))
         for i in range(3):
             a = math.pi * 0.25 + i * math.pi * 0.25
             pygame.draw.line(surface, INK, (cx + math.cos(a) * 16, cy + 14), (cx + math.cos(a) * 18, cy + 22), 2)
+
+
+class Oracle(Sentry):
+    """A sentry that read ahead. Same eye, same fire rate - but it aims where you'll BE: your
+    velocity times the shot's travel time, at most ORACLE_LEAD_CAP tiles ahead. Change speed."""
+
+    SHOT_SPEED = 7 * TILE                      # a sentry's shot speed
+
+    def __init__(self, col, row, period=1.7, rate_mult=1.0):
+        super().__init__(col, row, period, rate_mult)
+        self.aim = self.rect.center            # the spot it will shoot at (shown while it charges)
+
+    def update(self, world, dt):
+        p = world.player
+        cx, cy = self.rect.center
+        dist = math.hypot(p.centerx - cx, p.centery - cy) or 1
+        travel = dist / self.SHOT_SPEED
+        lead_x, lead_y = p.vx * travel, p.vy * travel
+        lead = math.hypot(lead_x, lead_y)
+        cap = ORACLE_LEAD_CAP * TILE
+        if lead > cap:
+            lead_x, lead_y = lead_x * cap / lead, lead_y * cap / lead
+        self.aim = (p.centerx + lead_x, p.centery + lead_y)
+        dx, dy = self.aim[0] - cx, self.aim[1] - cy
+        length = math.hypot(dx, dy) or 1
+        self.look = (dx / length, dy / length)
+        if dist > self.RANGE or not p.alive:          # range is judged on where you are, like a sentry
+            self.timer = min(self.timer, self.period)
+            return
+        self.timer -= dt
+        if self.timer <= 0:
+            self.timer = self.period
+            world.orbs.append(Orb(cx + self.look[0] * 16, cy + self.look[1] * 16,
+                                  self.look[0] * self.SHOT_SPEED, self.look[1] * self.SHOT_SPEED))
+            world.emit("orb", x=cx, y=cy)
+
+    def draw(self, surface, cam, art, t):
+        super().draw(surface, cam, art, t)
+        cx, cy = self.rect.centerx - cam[0], self.rect.centery - cam[1] + int(math.sin(t * 3 + self.x) * 3)
+        # a ring of ticks like a scope: tells it from a plain sentry by shape, not colour
+        for i in range(8):
+            a = i * math.pi / 4
+            inner = (cx + math.cos(a) * 20, cy + math.sin(a) * 20)
+            outer = (cx + math.cos(a) * 26, cy + math.sin(a) * 26)
+            pygame.draw.line(surface, INK, inner, outer, 5)
+            pygame.draw.line(surface, STEEL, inner, outer, 3)
+        if self.charging:                              # where the next shot goes: fair warning, technically
+            tx, ty = int(self.aim[0] - cam[0]), int(self.aim[1] - cam[1])
+            pygame.draw.circle(surface, BLOOD, (tx, ty), 11, 2)
+            for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                pygame.draw.line(surface, BLOOD, (tx + ux * 6, ty + uy * 6), (tx + ux * 15, ty + uy * 15), 2)
+
+
+class Learner(Enemy):
+    """A spiky lump that listens. It learns the gaps between your last LEARNER_MEMORY jumps and
+    hops on that rhythm by itself, so it goes up right when you'd jump next. Break the beat.
+
+    Its beat keeps its own phase: a new jump of yours only changes the gaps (and starts the clock
+    if it had none), so jumping on the beat makes it jump WITH you. Fully deterministic: it only
+    hears the World's clock at your jumps."""
+
+    def __init__(self, col, row):
+        super().__init__(col * TILE + 6, (row + 1) * TILE - 28, 28, 28)
+        self.vy = 0.0
+        self.on_ground = True
+        self.heard = []            # world times of your last few jumps
+        self.gaps = ()             # the rhythm it learned, in seconds (empty: nothing to copy)
+        self.beat = 0              # which gap it is counting down
+        self.next_jump = None      # world time of its next hop (None: silent)
+        self.clock = 0.0           # world time at its last update, for drawing the countdown
+
+    def hear_jump(self, now):
+        self.heard = (self.heard + [now])[-LEARNER_MEMORY:]
+        lo, hi = LEARNER_GAPS
+        self.gaps = tuple(b - a for a, b in zip(self.heard, self.heard[1:]) if lo <= b - a <= hi)
+        if not self.gaps:
+            self.next_jump = None                     # no rhythm worth copying: it goes quiet
+        elif self.next_jump is None:
+            self.beat = 0
+            self.next_jump = now + self.gaps[0]
+        else:
+            self.beat %= len(self.gaps)
+
+    def update(self, world, dt):
+        self.anim += dt * 6
+        self.clock = world.time
+        while self.next_jump is not None and world.time >= self.next_jump:
+            if self.on_ground:                        # a beat that comes while it's airborne is skipped
+                self.vy = -JUMP_VELOCITY * LEARNER_HOP
+                self.on_ground = False
+            self.beat = (self.beat + 1) % len(self.gaps)
+            self.next_jump += self.gaps[self.beat]
+        if self.on_ground:
+            return
+        self.vy = min(self.vy + GRAVITY * dt, MAX_FALL_SPEED)
+        self.y += self.vy * dt
+        for r in world.solids_touching(self.x, self.y, self.rect.w, self.rect.h):
+            if self.vy > 0:
+                self.y = r.top - self.rect.h
+                self.on_ground = True
+            else:
+                self.y = r.bottom
+            self.vy = 0.0
+        self._sync()
+
+    def hits(self, px, py, pw, ph):
+        return self.alive and rect_overlap(px, py, pw, ph, self.rect.inflate(-6, -6))
+
+    def draw(self, surface, cam, art, t):
+        body = self.rect.move(-cam[0], -cam[1])
+        for i in range(5):                            # a crest of spikes on its back
+            bx = body.x + 1 + i * 5
+            spike = [(bx, body.y + 2), (bx + 3, body.y - 10), (bx + 6, body.y + 2)]
+            pygame.draw.polygon(surface, STEEL, spike)
+            pygame.draw.polygon(surface, INK, spike, 1)
+        pygame.draw.rect(surface, INK, body.inflate(4, 4), border_radius=7)
+        pygame.draw.rect(surface, (40, 160, 150), body, border_radius=6)
+        for side in (-1, 1):
+            pygame.draw.circle(surface, PAPER, (body.centerx + side * 6, body.y + 12), 4)
+            pygame.draw.circle(surface, INK, (body.centerx + side * 6, body.y + 13), 2)
+        # its metronome, above it: one pip per beat it learned, and a bar that fills up to its next hop
+        top = body.y - 30
+        if not self.gaps:
+            for i in (-1, 0, 1):                      # "..." = nothing learned yet
+                pygame.draw.circle(surface, STEEL_DARK, (body.centerx + i * 7, top + 4), 2)
+            return
+        for i in range(len(self.gaps)):               # the beat it's counting is the big one (not just gold)
+            x = int(body.centerx + (i - (len(self.gaps) - 1) / 2) * 12)
+            size = 5 if i == self.beat else 3
+            pygame.draw.circle(surface, INK, (x, top), size + 1)
+            pygame.draw.circle(surface, GOLD if i == self.beat else PAPER, (x, top), size)
+        fill = 1.0 - max(0.0, min(1.0, (self.next_jump - self.clock) / self.gaps[self.beat]))
+        bar = pygame.Rect(body.x - 2, top + 7, body.w + 4, 6)
+        pygame.draw.rect(surface, INK, bar)
+        pygame.draw.rect(surface, GOLD, (bar.x + 1, bar.y + 1, int((bar.w - 2) * fill), bar.h - 2))
 
 
 class Echo(Enemy):
@@ -455,7 +598,10 @@ class Laser(Hazard):
         pygame.draw.rect(surface, (60, 58, 70), r.inflate(-8, -8), border_radius=5)
         pygame.draw.rect(surface, INK, r.inflate(-8, -8), 2, border_radius=5)
         lens = BLOOD if (self.firing or self.warning) else (90, 40, 50)
-        pygame.draw.circle(surface, lens, (r.centerx + self.dx * 10, r.centery + self.dy * 10), 6)
+        lens_at = (r.centerx + self.dx * 10, r.centery + self.dy * 10)
+        pygame.draw.circle(surface, lens, lens_at, 6)
+        if (self.firing or self.warning) and getattr(art, "colorblind", False):
+            pygame.draw.circle(surface, (255, 255, 255), lens_at, 9, 2)    # armed, without relying on red
         if self.beam is None:
             return
         b = self.beam.move(-cam[0], -cam[1])
