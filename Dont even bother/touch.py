@@ -19,10 +19,11 @@
 #     everything outside the button.
 
 import math
+import sys
 
 import pygame
 
-from settings import VIRTUAL_W, VIRTUAL_H, PAPER, BLOOD, GOLD, INK, MUTED
+from settings import VIRTUAL_W, VIRTUAL_H, PAPER, BLOOD, GOLD, ICE, INK, MUTED, TOOL_NAMES
 
 KEY = (255, 0, 255)          # never appears in the art
 FACE = (20, 15, 28)          # button body, matches the game's panels
@@ -31,25 +32,16 @@ FACE_LIT = (58, 20, 34)      # pressed
 # action, centre, radius, kind
 # Thumbs sit in the bottom corners, so the pad lives there, and the rarely
 # used buttons go up top out of the way.
-PLAY_LAYOUT = (
-    ("left",    (150, VIRTUAL_H - 130), 92, "left"),
-    ("right",   (350, VIRTUAL_H - 130), 92, "right"),
-    ("jump",    (VIRTUAL_W - 160, VIRTUAL_H - 140), 108, "jump"),
-    # Top-left, beside the death counter. The right of the HUD is taken by the
-    # timer and by achievement toasts, and the bottom corners are where thumbs
-    # rest - a stray restart in this game would be unforgivable.
-    ("pause",   (268, 56), 46, "pause"),
-    ("restart", (378, 56), 46, "restart"),
-)
+PLAY_LAYOUT = ()   # buttons are drawn by the web page, outside the game (see play/index.html)
 
 # Menus are tapped directly, but every one of them expects an ESC to back out
 # of, and a phone has no ESC.
-MENU_LAYOUT = (
-    # clear of the menu list above and the footer text below
-    ("back", (126, VIRTUAL_H - 112), 72, "back"),
-)
+MENU_LAYOUT = ()   # taps on the menus still arrive as clicks via _as_click
 
-LAYOUTS = {"play": PLAY_LAYOUT, "menu": MENU_LAYOUT}
+# "none": a screen with its own BACK, or a results card - nothing unseen may react to a tap
+# "play_dash" draws nothing here either: the page shows its DASH button when told to (see draw)
+LAYOUTS = {"play": PLAY_LAYOUT, "play_dash": PLAY_LAYOUT,
+           "replay": tuple(b for b in PLAY_LAYOUT if b[0] == "pause"), "menu": MENU_LAYOUT, "none": ()}
 
 # "up" is the same button as jump for anything that reads a direction
 ALIASES = {"jump": ("up",)}
@@ -67,6 +59,22 @@ def _triangle(surf, centre, size, colour, pointing):
         pts = [(cx, cy - h * 0.66), (cx - h * 0.74, cy + h * 0.40), (cx + h * 0.74, cy + h * 0.40)]
     pygame.draw.polygon(surf, colour, pts)
     pygame.draw.polygon(surf, INK, pts, 3)
+
+
+def tell_page(message):
+    """In a browser, send a note to the page around the game, which is what draws the buttons."""
+    if sys.platform == "emscripten":
+        try:
+            import platform
+            platform.window.parent.postMessage(message, "*")
+        except Exception:
+            pass
+
+
+def is_echo(event):
+    """SDL's own mouse copy of a finger. We post our own click for a tap (touch=False), so letting
+    this one through too would press everything twice - a toggle would undo itself."""
+    return event.type == pygame.MOUSEBUTTONDOWN and getattr(event, "touch", False) is True
 
 
 def _pause_icon(surf, centre, size, colour):
@@ -201,7 +209,7 @@ class TouchControls:
                              (pygame.MOUSEBUTTONDOWN, {"button": 1}),
                              (pygame.MOUSEBUTTONUP, {"button": 1})):
             try:
-                pygame.event.post(pygame.event.Event(event, pos=pos, touch=True, **extra))
+                pygame.event.post(pygame.event.Event(event, pos=pos, touch=False, **extra))   # see is_echo
             except pygame.error:
                 return
 
@@ -247,13 +255,19 @@ class TouchControls:
             pygame.draw.circle(surf, GOLD if lit else BLOOD, (mid, mid), radius, 6)
             _triangle(surf, (mid, int(mid - radius * 0.20)), radius * 0.42, ring, "up")
             draw_text(surf, "JUMP", (mid, int(mid + radius * 0.50)), 30, ring, "display")
+        elif kind == "dash":
+            pygame.draw.circle(surf, body, (mid, mid), radius)
+            pygame.draw.circle(surf, GOLD if lit else ICE, (mid, mid), radius, 5)
+            for side in (-0.24, 0.24):
+                _triangle(surf, (int(mid + radius * side), int(mid - radius * 0.20)), radius * 0.32, ring, "right")
+            draw_text(surf, TOOL_NAMES["dash"], (mid, int(mid + radius * 0.46)), 24, ring, "display")
         elif kind == "back":
             box = pygame.Rect(0, 0, radius * 2, int(radius * 1.15))
             box.center = (mid, mid)
             pygame.draw.rect(surf, body, box, border_radius=16)
             pygame.draw.rect(surf, ring, box, 5, border_radius=16)
-            _triangle(surf, (int(mid - radius * 0.56), mid), radius * 0.28, ring, "left")
-            draw_text(surf, "BACK", (int(mid + radius * 0.20), mid), 30, ring, "display")
+            _triangle(surf, (int(mid - radius * 0.60), mid), radius * 0.26, ring, "left")
+            draw_text(surf, "BACK", (int(mid + radius * 0.22), mid), int(radius * 0.46), ring, "display")
         else:
             box = pygame.Rect(0, 0, radius * 2, radius * 2)
             box.center = (mid, mid)
@@ -279,6 +293,7 @@ class TouchControls:
             # as the pause menu opens would stay held forever.
             self._fingers.clear()
             self.mode = mode
+            tell_page("deb-dash-on" if mode == "play_dash" else "deb-dash-off")
         if not self.active:
             return
         for action, (cx, cy), radius, kind in LAYOUTS[mode]:

@@ -1,4 +1,5 @@
 # I am adding comments for me to easily understand the codes
+from touch import TouchControls                      # noqa: E402
 # dev_tools/render_replay.py - turns a saved solver replay into an animated GIF
 # using the real game renderer. Great for checking levels visually and for
 # making README / portfolio clips.
@@ -33,8 +34,10 @@ class ReplayControls:
         self.move = 0
         self.jump = False
         self.jump_edge = False
+        self.dash_edge = False
         self.pressed = set()
         self.released = set()
+        self.touch = TouchControls()      # never touched, so it draws nothing
 
     def begin_frame(self):
         pass
@@ -49,7 +52,7 @@ class ReplayControls:
         return False
 
     def was_pressed(self, action):
-        return action == "jump" and self.jump_edge
+        return (action == "jump" and self.jump_edge) or (action == "dash" and self.dash_edge)
 
     def consume(self, action):
         return False

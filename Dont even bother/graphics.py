@@ -48,25 +48,47 @@ def render_text(text, size, color, kind="body", bold=False):
     return surf
 
 
+_scaled_text = OrderedDict()
+
+
+def _scaled(surf, key, scale):
+    """A scaled copy of a cached text surface, itself cached. The scale is rounded to steps of 0.4%, which a slow
+    pulse cannot show, so a breathing title costs a handful of scales instead of one every frame."""
+    q = round(scale * 250) / 250.0
+    k = key + (q,)
+    s = _scaled_text.get(k)
+    if s is None:
+        s = pygame.transform.smoothscale(surf, (max(1, int(surf.get_width() * q)), max(1, int(surf.get_height() * q))))
+        _scaled_text[k] = s
+        if len(_scaled_text) > 160:
+            _scaled_text.popitem(last=False)
+    else:
+        _scaled_text.move_to_end(k)
+    return s
+
+
 def draw_text(surface, text, pos, size, color, kind="body", anchor="center", bold=False,
               shadow=None, alpha=255, scale=1.0):
     surf = render_text(text, size, color, kind, bold)
     if scale != 1.0:
-        surf = pygame.transform.smoothscale(
-            surf, (max(1, int(surf.get_width() * scale)), max(1, int(surf.get_height() * scale))))
+        surf = _scaled(surf, (text, size, color, kind, bold), scale)
     rect = surf.get_rect(**{anchor: (int(pos[0]), int(pos[1]))})
     if shadow:
         sh = render_text(text, size, shadow, kind, bold)
         if scale != 1.0:
-            sh = pygame.transform.smoothscale(sh, surf.get_size())
+            sh = _scaled(sh, (text, size, shadow, kind, bold), scale)
         if alpha < 255:
-            sh = sh.copy()
             sh.set_alpha(alpha)
-        surface.blit(sh, rect.move(3, 3))
+            surface.blit(sh, rect.move(3, 3))
+            sh.set_alpha(255)
+        else:
+            surface.blit(sh, rect.move(3, 3))
     if alpha < 255:
-        surf = surf.copy()
         surf.set_alpha(alpha)
-    surface.blit(surf, rect)
+        surface.blit(surf, rect)
+        surf.set_alpha(255)
+    else:
+        surface.blit(surf, rect)
     return rect
 
 
@@ -125,11 +147,39 @@ def make_grain_frames(count=4, w=VIRTUAL_W // 2, h=VIRTUAL_H // 2, alpha=15):
     return frames
 
 
+_PANEL_CACHE = OrderedDict()
+_PANEL_KEY = (255, 0, 255)
+
+
 def panel(surface, rect, fill=(18, 14, 26, 225), border=(255, 255, 255, 40), radius=14, width=2):
-    shape = pygame.Surface(rect.size, pygame.SRCALPHA)
-    pygame.draw.rect(shape, fill, shape.get_rect(), border_radius=radius)
-    if border:
-        pygame.draw.rect(shape, border, shape.get_rect(), width, border_radius=radius)
+    # Built once per look and reused: rasterising a rounded, bordered panel every frame was a large share of a menu.
+    key = (rect.size, tuple(fill), tuple(border) if border else None, radius, width)
+    shape = _PANEL_CACHE.get(key)
+    if shape is None:
+        fa = fill[3] if len(fill) > 3 else 255
+        if LOW_FX and fa >= 220:
+            # nearly opaque already: store it opaque with a colour key (RLE), which blits ~10x faster than a
+            # per-pixel-alpha panel. The border is blended into the fill so it looks the same.
+            shape = pygame.Surface(rect.size)
+            shape.fill(_PANEL_KEY)
+            pygame.draw.rect(shape, fill[:3], shape.get_rect(), border_radius=radius)
+            if border:
+                ba = (border[3] if len(border) > 3 else 255) / 255.0
+                bc = tuple(int(fill[i] + (border[i] - fill[i]) * ba) for i in range(3))
+                pygame.draw.rect(shape, bc, shape.get_rect(), width, border_radius=radius)
+            shape = fast(shape, alpha=False)
+            shape.set_colorkey(_PANEL_KEY, pygame.RLEACCEL)
+        else:
+            shape = pygame.Surface(rect.size, pygame.SRCALPHA)
+            pygame.draw.rect(shape, fill, shape.get_rect(), border_radius=radius)
+            if border:
+                pygame.draw.rect(shape, border, shape.get_rect(), width, border_radius=radius)
+            shape = fast(shape)
+        _PANEL_CACHE[key] = shape
+        if len(_PANEL_CACHE) > 96:
+            _PANEL_CACHE.popitem(last=False)
+    else:
+        _PANEL_CACHE.move_to_end(key)
     surface.blit(shape, rect.topleft)
 
 
@@ -164,9 +214,11 @@ def dim(surface, alpha=150, color=(0, 0, 0)):
     if shade is None:
         if len(_DIM_CACHE) > 96:          # a scene fading in touches many alphas
             _DIM_CACHE.clear()
-        shade = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-        shade.fill((*color, alpha))
-        shade = fast(shade)
+        # An opaque surface with one overall alpha blits ~8x faster than a per-pixel-alpha one
+        # (about 2 ms against 14 ms for a full screen in a browser), and looks identical.
+        shade = pygame.Surface(surface.get_size())
+        shade.fill(color)
+        shade.set_alpha(alpha)
         _DIM_CACHE[key] = shade
     surface.blit(shade, (0, 0))
 

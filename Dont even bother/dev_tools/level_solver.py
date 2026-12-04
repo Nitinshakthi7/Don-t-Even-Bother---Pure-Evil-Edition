@@ -11,6 +11,12 @@
 #   python dev_tools/level_solver.py                 solve every level on Normal (parallel)
 #   python dev_tools/level_solver.py 3 7 --brutal    solve levels 3 and 7 on Brutal
 #   python dev_tools/level_solver.py --verify        re-run saved replays (add --brutal for Brutal)
+#   python dev_tools/level_solver.py --fill-par      add the exact par time to old replays that lack it
+#
+# After changing physics, a trap, an enemy or a level:
+#   1. run --verify and --verify --brutal (the tests replay the same files)
+#   2. re-solve only the levels that FAIL - re-solving changes that level's par time (the ghost you race)
+#   3. a new stateful trap or enemy must also go into state_key(), or the search can stall
 
 import heapq
 import itertools
@@ -26,8 +32,9 @@ sys.path.insert(0, GAME)
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
 from settings import FIXED_DT, RUN_SPEED, TILE     # noqa: E402
-from campaign import LEVELS                         # noqa: E402
+from campaign import find, all_numbers             # noqa: E402
 from world import World                             # noqa: E402
+from enemies import Oracle, Learner                 # noqa: E402
 
 SOLUTION_ROOT = os.path.join(HERE, "solutions")
 STEPS_PER_ACTION = 6                    # each decision lasts 6 physics steps (0.05 s)
@@ -98,6 +105,19 @@ def heuristic(world):
 
 
 GRAIN = [1.0]        # >1 = coarser memory of the player, so the search can look further ahead
+BEAT = 0.05          # seconds: one solver decision, the finest a jump time can differ by
+
+
+def _mind(e, now):
+    """An oracle's shot clock, or everything a learner will act on: the last gap it heard, how long
+    since your last jump (capped: older is all the same to it), its rhythm, its beat and its hop."""
+    if isinstance(e, Oracle):
+        return round(e.timer / 0.1)
+    heard = e.heard[-2:]
+    return (round((heard[1] - heard[0]) / BEAT) if len(heard) == 2 else None,
+            round(min(now - heard[-1], 2.5) / BEAT) if heard else None,
+            tuple(round(g / BEAT) for g in e.gaps), e.beat,
+            None if e.next_jump is None else round((e.next_jump - now) / BEAT), round(e.vy / 90))
 
 
 def state_key(world):
@@ -116,6 +136,11 @@ def state_key(world):
                     if abs(e.x - p.x) < 12 * TILE and abs(e.y - p.y) < 10 * TILE)
     timed = (round(world.time / 0.25) if (world.lasers or world.cannons or world.switch_blocks
                                          or world.echo is not None) else 0)
+    # predictive enemies (practice rooms 215+): what an oracle is counting down to and what a learner
+    # has learned depend on time and on your past jumps, not just on where things are
+    minds = tuple(_mind(e, world.time) for e in world.enemies if isinstance(e, (Oracle, Learner)))
+    if minds:
+        timed = (timed, minds)
     return (round(p.x / (5 * g)), round(p.y / (5 * g)), round(p.vx / (55 * g)), round(p.vy / (90 * g)), p.on_ground,
             frozenset(world.fired), groups, blocks, saws, door, len(world.arrows), runners,
             world.checkpoint_spawn, world.solver_wp, round(world.solver_ground / 20),
@@ -123,7 +148,7 @@ def state_key(world):
 
 
 def solve(number, difficulty="normal", verbose=True, weight=2.0, budget=MAX_EXPANSIONS):
-    defn = LEVELS[number - 1]
+    defn = find(number)
     if defn.waypoints:
         return solve_segmented(number, difficulty, verbose, weight)
     start = World(defn, difficulty)
@@ -175,7 +200,7 @@ def solve_segmented(number, difficulty="normal", verbose=True, weight=2.0):
     For each segment we collect up to BEAM different ways of arriving (different
     times, speeds, trap states) and search the next segment from all of them, so a
     bad arrival (say, just as a saw comes round) doesn't doom the whole run."""
-    defn = LEVELS[number - 1]
+    defn = find(number)
     start = World(defn, difficulty)
     start.solver_target = final_door_position(start)
     start.solver_wp = 0
@@ -273,7 +298,7 @@ def solution_path(number, difficulty):
 
 def replay(number, actions, difficulty="normal"):
     """Play a saved input list and report whether it still wins."""
-    world = World(LEVELS[number - 1], difficulty)
+    world = World(find(number), difficulty)
     prev = False
     for action in actions:
         apply(world, tuple(action), prev)
@@ -283,21 +308,26 @@ def replay(number, actions, difficulty="normal"):
     return world.state, world.time
 
 
+def _write_solution(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f, separators=(",", ":"))
+
+
 def _solve_and_save(job):
     number, difficulty = job
-    weights = SEGMENT_WEIGHTS if LEVELS[number - 1].waypoints else WEIGHTS
+    weights = SEGMENT_WEIGHTS if find(number).waypoints else WEIGHTS
     for weight in weights:
         result = solve(number, difficulty, weight=weight, budget=MAX_EXPANSIONS // len(WEIGHTS))
         if result["solved"]:
             break
     result["difficulty"] = difficulty
     if result["solved"]:
-        path = solution_path(number, difficulty)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump({"level": number, "difficulty": difficulty, "steps_per_action": STEPS_PER_ACTION,
-                       "actions": [list(a) for a in result["actions"]]}, f)
         state, t = replay(number, result["actions"], difficulty)
+        # "seconds" is game time, so the ghost you race finishes exactly on its par
+        _write_solution(solution_path(number, difficulty),
+                        {"level": number, "difficulty": difficulty, "steps_per_action": STEPS_PER_ACTION,
+                         "actions": [list(a) for a in result["actions"]], "seconds": round(t, 3)})
         result["replay"] = state
         del result["actions"]
     return result
@@ -305,7 +335,7 @@ def _solve_and_save(job):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    numbers = [int(a) for a in args] or list(range(1, len(LEVELS) + 1))
+    numbers = [int(a) for a in args] or all_numbers()      # the campaign, the finales and the practice rooms
     difficulty = "brutal" if "--brutal" in sys.argv else "normal"
     if "--verify" in sys.argv:
         ok = True
@@ -321,6 +351,24 @@ def main():
             print(f"Level {n:2d} [{difficulty}]: {'PASS' if state == 'won' else 'FAIL'} ({state}, {t:.2f}s)")
             ok &= state == "won"
         sys.exit(0 if ok else 1)
+
+    if "--fill-par" in sys.argv:
+        for n in numbers:
+            path = solution_path(n, difficulty)
+            if not os.path.exists(path):
+                continue
+            with open(path) as f:
+                data = json.load(f)
+            if "seconds" in data:
+                continue
+            state, t = replay(n, data["actions"], difficulty)
+            if state != "won":
+                print(f"Level {n:2d} [{difficulty}]: replay no longer wins, par left alone")
+                continue
+            data["seconds"] = round(t, 3)
+            _write_solution(path, data)
+            print(f"Level {n:2d} [{difficulty}]: par = {data['seconds']}s")
+        return
 
     with Pool(min(len(numbers), os.cpu_count() or 2)) as pool:
         results = pool.map(_solve_and_save, [(n, difficulty) for n in numbers], chunksize=1)

@@ -1,7 +1,7 @@
 # I am adding comments for me to easily understand the codes
 # builder.py - builds long levels out of reusable "chunks".
 #
-# Act II levels are 300+ tiles long and the Act III tower is 150+ tiles tall.
+# Act II levels are 200+ tiles long and the Act III tower is 200+ tiles tall.
 # Drawing those as one giant text map would be unreadable, so instead each
 # obstacle is a small Chunk (its own little map with its own triggers and
 # saws) and a level is just a list of chunks glued together.

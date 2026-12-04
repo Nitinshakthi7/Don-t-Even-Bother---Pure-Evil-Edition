@@ -8,22 +8,26 @@
 from settings import PAYOUT, FEW_DEATHS, BRUTAL_PAYOUT, DEATH_PAYOUT_CAP
 
 
-def clear_payout(deaths, first_clear, new_best_time, act_finished, brutal=False):
+def clear_payout(deaths, first_clear, new_best_time, act_finished, brutal=False, prev_best_deaths=None):
     """What a finished level pays, as a list of (reason, amount) lines.
 
     The lines are what the level-complete screen shows, so the player can see
     exactly why a run paid what it did - a total on its own feels arbitrary.
+
+    Every bonus pays once: the low-death bonuses only the first time you reach that tier on
+    this level (prev_best_deaths is your best before this clear, None if never cleared), and
+    the act bonus only on the act's first clear. Replaying pays for improving, never for farming.
     """
     lines = []
     if first_clear:
         lines.append(("LEVEL CLEARED", PAYOUT["clear"]))
-    if deaths == 0:
+    if deaths == 0 and (prev_best_deaths is None or prev_best_deaths > 0):
         lines.append(("NOT ONE DEATH", PAYOUT["deathless"]))
-    elif deaths <= FEW_DEATHS:
+    elif 0 < deaths <= FEW_DEATHS and (prev_best_deaths is None or prev_best_deaths > FEW_DEATHS):
         lines.append((f"{deaths} DEATHS OR FEWER", PAYOUT["few_deaths"]))
     if new_best_time and not first_clear:
         lines.append(("NEW BEST TIME", PAYOUT["best_time"]))
-    if act_finished:
+    if act_finished and first_clear:
         lines.append(("ACT COMPLETE", PAYOUT["act"]))
     if brutal and lines:
         total = sum(amount for _, amount in lines)

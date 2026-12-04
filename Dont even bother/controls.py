@@ -17,6 +17,7 @@ KEYMAP = {
     "back": (pygame.K_ESCAPE, pygame.K_BACKSPACE),
     "pause": (pygame.K_ESCAPE, pygame.K_p),
     "restart": (pygame.K_r,),
+    "dash": (pygame.K_LSHIFT, pygame.K_x),      # only read with the dash tool on
 }
 
 # Xbox-style layout: A=0, B=1, X=2, Y=3, Back=6, Start=7
@@ -26,16 +27,54 @@ PAD_BUTTONS = {
     "back": (1,),
     "pause": (7,),
     "restart": (3, 6),
+    "dash": (2,),
 }
 
 AXIS_DEADZONE = 0.45
 DIRECTIONS = ("left", "right", "up", "down")
 
+# The keys a player can change (Settings > Accessibility), and the ones they can't take:
+# ESC / BACKSPACE are "back" and F11 is fullscreen, so nobody can lock themselves out.
+REBINDABLE = ("left", "right", "jump", "pause", "restart", "dash")
+RESERVED = (pygame.K_ESCAPE, pygame.K_BACKSPACE, pygame.K_F11)
+# a rebound action keeps one key: ESC always pauses, and the arrows always work the menus
+KEPT = {"pause": pygame.K_ESCAPE, "left": pygame.K_LEFT, "right": pygame.K_RIGHT}
+# menus read these, so they can't share a key with the fixed menu keys (jump and restart can)
+MENU_ACTIONS = ("left", "right", "pause")
+
+
+def key_name(key):
+    """A key as the game writes it: 'SPACE', 'A', 'ESC'."""
+    name = pygame.key.name(key)
+    return {"escape": "ESC", "return": "ENTER"}.get(name, name.upper())
+
+
+def keymap_with(bindings):
+    """The key map with the player's own keys: one key per rebindable action, in place of its
+    defaults (plus the KEPT key). Junk from a hand-edited save is ignored."""
+    keymap = dict(KEYMAP)
+    for action, key in (bindings.items() if isinstance(bindings, dict) else ()):
+        if action in REBINDABLE and type(key) is int and key not in RESERVED and real_key(key):
+            keymap[action] = (key, KEPT[action]) if action in KEPT else (key,)
+    if keymap["dash"] == KEYMAP["dash"]:          # keys bound before dash existed may already use X or SHIFT
+        used = {k for action in REBINDABLE if action != "dash" for k in keymap[action]}
+        keymap["dash"] = tuple(k for k in keymap["dash"] if k not in used)
+    return keymap
+
+
+def real_key(key):
+    """A key code SDL actually knows (arrow keys have bit 30 set, so no simple range check)."""
+    try:
+        return bool(pygame.key.name(key))
+    except (ValueError, OverflowError, pygame.error):
+        return False
+
 
 class Controls:
     """Tracks which actions are held, and which were pressed this frame."""
 
-    def __init__(self):
+    def __init__(self, bindings=None):
+        self.keymap = keymap_with(bindings)
         self.pressed = set()
         self.released = set()
         self._key_held = set()
@@ -75,12 +114,12 @@ class Controls:
             return
         if event.type == pygame.KEYDOWN:
             self.last_device = "keyboard"
-            for action, keys in KEYMAP.items():
+            for action, keys in self.keymap.items():
                 if event.key in keys:
                     self.pressed.add(action)
                     self._key_held.add(action)
         elif event.type == pygame.KEYUP:
-            for action, keys in KEYMAP.items():
+            for action, keys in self.keymap.items():
                 if event.key in keys:
                     self.released.add(action)
         elif event.type == pygame.JOYBUTTONDOWN:
@@ -123,8 +162,11 @@ class Controls:
         if self.touch.held(action):
             return True
         keys = pygame.key.get_pressed()
-        if any(keys[k] for k in KEYMAP.get(action, ())):
-            return True
+        try:
+            if any(keys[k] for k in self.keymap.get(action, ())):
+                return True
+        except IndexError:
+            pass                         # a key code this keyboard state doesn't cover
         if action in DIRECTIONS and action in self._pad_dirs_prev:
             return True
         for pad in self.pads.values():

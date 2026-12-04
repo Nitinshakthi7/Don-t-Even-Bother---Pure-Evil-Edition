@@ -1,18 +1,10 @@
 # I am adding comments for me to easily understand the codes
 # levels.py - all ten levels, drawn as text maps plus a list of "triggers".
 #
-# MAP LEGEND (one character = one 40x40 tile, 18 rows tall)
-#   .  empty            #  solid ground          ~  fake wall (walk through it)
-#   P  player spawn     G  exit door             X  fake exit door (kills you)
-#   K  checkpoint       B  spring
-#   ^  spike (points away from the block it sits on)   v < >  spikes forced down/left/right
-#   h  hidden spike (pops up when you walk over it)
-#   c  cracked block (falls after you stand on it)
-#   x  fake block (looks exactly like ground, falls instantly)
-#   i  invisible block (appears when you hit it from below)
-#   1-9  solid blocks that belong to a trigger-controlled group
+# MAP LEGEND: see TILES in world.py - every map character, in one place (18 rows tall, 40x40 tiles).
 # Levels can add their own characters with `legend`, e.g. a spike that
-# belongs to group "1" so it falls together with the group's blocks.
+# belongs to group "1" so it falls together with the group's blocks, or a
+# pressure plate ("plate", group, True, action) that drops / vanishes / reveals a group.
 #
 # TRIGGERS: when the player touches `area` (col, row, width, height in tiles)
 # the `actions` run in order:
@@ -25,9 +17,12 @@
 #   ("fire", col, row, dx, dy[, speed])   shoot an arrow
 #   ("reverse", True/False)      swap left and right
 #   ("dark", True/False)         lights off / on
+#   ("echo", secs)               your shadow starts chasing you, secs behind
 #   ("shake", amount) ("sound", name) ("wait", secs) ("repeat", index)
 
-from dataclasses import dataclass, field, replace
+import json
+import math
+from dataclasses import dataclass, field, fields, asdict, replace, MISSING
 
 
 @dataclass
@@ -103,6 +98,8 @@ class LevelDef:
     cannons: list = field(default_factory=list)
     winds: list = field(default_factory=list)
     blink_period: float = 1.3
+    # seconds per attempt before the clock kills you ("time"); None = no clock (the finales have one)
+    time_limit: float = None
 
     def __post_init__(self):
         width = max(len(r) for r in self.rows)
@@ -115,6 +112,198 @@ class LevelDef:
             for col, row, text in edits:
                 if row >= len(self.rows) or col + len(text) > width:
                     raise ValueError(f"Level {self.number}: {mode} edit {text!r} at ({col},{row}) is off the map")
+
+
+# ------------------------------------------------------------------ the codec
+# A level as plain JSON-able data and back, for level packs and share codes. from_dict is the
+# trust boundary: that data comes from strangers, so every field is type- and range-checked here
+# and anything off raises ValueError. (The map's characters, P/G and groups are checked after,
+# by world.validate_level.) Limits sit a little above what the shipped levels use.
+MAX_ROWS, MAX_WIDTH, MAX_TILES = 240, 600, 12000
+DIRECTIONS = ("up", "down", "left", "right")
+# a legend ("plate", group, True, action): a pressure plate that runs (action, group) once you stand on it
+PLATE_ACTIONS = ("drop", "vanish", "appear")
+
+
+def to_dict(defn):
+    """A level as plain data: dicts, lists, strings and numbers (tuples become lists)."""
+    return json.loads(json.dumps(asdict(defn)))
+
+
+def _need(ok, what):
+    if not ok:
+        raise ValueError(what)
+
+
+def _num(lo, hi, whole=False):
+    def check(v, what):
+        _need(type(v) is int or (type(v) is float and not whole and math.isfinite(v)),
+              f"{what} must be a {'whole ' if whole else ''}number")
+        _need(lo <= v <= hi, f"{what} must be between {lo} and {hi}")
+        return v
+    return check
+
+
+def _text(limit, empty=True):
+    def check(v, what):
+        _need(type(v) is str and len(v) <= limit and (empty or v) and v.isprintable(),
+              f"{what} must be printable text, up to {limit} characters")
+        return v
+    return check
+
+
+def _flag(v, what):
+    _need(type(v) is bool, f"{what} must be true or false")
+    return v
+
+
+def _one_of(*options):
+    def check(v, what):
+        _need(v in options and type(v) is str, f"{what} must be one of {', '.join(options)}")
+        return v
+    return check
+
+
+def _items(v, what, limit, check, low=0):
+    """A list of at most `limit` things, each passed through check(item, label)."""
+    _need(type(v) is list and low <= len(v) <= limit, f"{what} must be a list of {low} to {limit}")
+    return [check(item, f"{what}[{i}]") for i, item in enumerate(v)]
+
+
+def _tuple(*checks, optional=()):
+    """A fixed-length list (some trailing parts optional) -> a tuple, each part checked."""
+    def check(v, what):
+        _need(type(v) is list and len(checks) <= len(v) <= len(checks) + len(optional),
+              f"{what} must be a list of {len(checks)}" + (f" to {len(checks) + len(optional)}" if optional else ""))
+        return tuple(c(x, f"{what}[{i}]") for i, (c, x) in enumerate(zip(checks + optional, v)))
+    return check
+
+
+_COL, _ROW = _num(-5, MAX_WIDTH + 5, whole=True), _num(-5, MAX_ROWS + 5, whole=True)
+_TILE_COL, _TILE_ROW = _num(0, MAX_WIDTH, whole=True), _num(0, MAX_ROWS, whole=True)
+_SIZE = _num(1, MAX_WIDTH, whole=True)
+_STEP, _SECS, _WAIT, _UNIT = _num(-100, 100), _num(0.05, 30), _num(0, 60), _num(-1, 1)
+_GROUP, _NAME = _text(8, empty=False), _text(24, empty=False)
+_AREA = _tuple(_TILE_COL, _TILE_ROW, _SIZE, _SIZE)
+
+# trigger action -> (the arguments it needs, the ones it may add). Must match world.TRIGGER_ACTIONS.
+ACTION_ARGS = {
+    "drop": ((_GROUP,), ()), "vanish": ((_GROUP,), ()), "appear": ((_GROUP,), ()),
+    "move": ((_GROUP, _STEP, _STEP, _SECS), ()),
+    "say": ((_text(120, empty=False),), (_SECS,)),
+    "shake": ((_num(0, 3),), ()),
+    "sound": ((_NAME,), ()),
+    "goal": ((_TILE_COL, _TILE_ROW), ()),
+    "saw": ((_GROUP,), ()),
+    "fire": ((_COL, _ROW, _UNIT, _UNIT), (_num(0.5, 40),)),
+    "reverse": ((_flag,), ()), "dark": ((_flag,), ()),
+    "echo": ((_num(0.1, 10),), ()),
+    "wait": ((_WAIT,), ()),
+    "repeat": ((), (_num(0, 63, whole=True),)),
+}
+
+
+def _action(v, what):
+    _need(type(v) is list and v and type(v[0]) is str and v[0] in ACTION_ARGS, f"{what} is not a trigger action")
+    need, extra = ACTION_ARGS[v[0]]
+    return (v[0], *_tuple(*need, optional=extra)(v[1:], f"{what} ({v[0]})"))
+
+
+def _record(cls, spec, v, what, **fixed):
+    """A dataclass from a dict: `spec` maps each allowed field to its check; fields with a default may
+    be left out; `fixed` fields come from the caller, not the data."""
+    who = what or "the level"                         # the level itself has no path; its parts do
+    _need(type(v) is dict, f"{who} must be an object")
+    unknown = set(v) - set(spec)
+    _need(not unknown, f"{who} has fields it doesn't know: {', '.join(sorted(unknown))}")
+    missing = [f.name for f in fields(cls) if f.default is MISSING and f.default_factory is MISSING
+               and f.name not in v and f.name not in fixed]
+    _need(not missing, f"{who} needs {', '.join(missing)}")
+    return cls(**fixed, **{key: spec[key](value, f"{what}.{key}" if what else key) for key, value in v.items()})
+
+
+def _true(v, what):
+    _need(v is True, f"{what} must be true")
+    return v
+
+
+def _legend_entry(v, what):
+    _need(type(v) is list and v and v[0] in ("block", "spike", "plate"),
+          f"{what} must start with \"block\", \"spike\" or \"plate\"")
+    if v[0] == "spike":
+        return _tuple(_one_of("spike"), _GROUP, _flag, optional=(_one_of(*DIRECTIONS),))(v, what)
+    if v[0] == "plate":
+        return _tuple(_one_of("plate"), _GROUP, _true, _one_of(*PLATE_ACTIONS))(v, what)
+    return _tuple(_one_of("block"), _GROUP, _flag)(v, what)
+
+
+def _legend(v, what):
+    _need(type(v) is dict and len(v) <= 32, f"{what} must be an object of up to 32 characters")
+    for ch in v:
+        _need(len(ch) == 1 and not "\ud800" <= ch <= "\udfff", f"{what}: {ch!r} must be one character")
+    return {ch: _legend_entry(entry, f"{what}[{ch!r}]") for ch, entry in v.items()}
+
+
+def _rows_of(v, what):
+    rows = _items(v, what, MAX_ROWS, lambda r, w: r, low=18)
+    _need(all(type(r) is str and 18 <= len(r) <= MAX_WIDTH for r in rows), f"{what} must be text rows, 18 to "
+                                                                          f"{MAX_WIDTH} wide")
+    _need(len(rows) * len(rows[0]) <= MAX_TILES, f"{what}: the map is bigger than {MAX_TILES} tiles")
+    _need(not any("\ud800" <= ch <= "\udfff" for r in rows for ch in r), f"{what} holds broken characters")
+    return rows
+
+
+def _edits(v, what):
+    _need(type(v) is dict and set(v) <= {"normal", "brutal"}, f"{what} must be an object with normal / brutal")
+    edit = _tuple(_TILE_COL, _TILE_ROW, _text(MAX_WIDTH, empty=False))
+    return {mode: _items(lst, f"{what}.{mode}", 64, edit) for mode, lst in v.items()}
+
+
+_TRIGGER = {"area": _AREA, "actions": lambda v, w: _items(v, w, 32, _action), "once": _flag, "grounded": _flag}
+_POINT = _tuple(_num(-5, MAX_WIDTH + 5), _num(-5, MAX_ROWS + 5))          # saws can sit between tiles
+_SAW = {"path": lambda v, w: _items(v, w, 16, _POINT, low=2), "speed": _num(0, 20),
+        "radius": _num(0.2, 3), "active": _flag, "mode": _one_of("pingpong", "loop"),
+        "saw_id": lambda v, w: None if v is None else _GROUP(v, w), "track": _flag}
+_SHOOTER = {"col": _TILE_COL, "row": _TILE_ROW, "dx": _num(-1, 1, whole=True), "dy": _num(-1, 1, whole=True),
+            "offset": _num(0, 60)}
+_LASER = {**_SHOOTER, "on": _num(0.1, 10), "off": _num(0.1, 10)}
+_CANNON = {**_SHOOTER, "period": _num(0.3, 20), "speed": _num(0.5, 40)}
+_WIND = {"area": _AREA, "fx": _num(-2000, 2000), "fy": _num(-2000, 2000)}
+
+
+def _many(cls, spec, limit=64):
+    return lambda v, what: _items(v, what, limit, lambda item, w: _record(cls, spec, item, w))
+
+
+def _aimed(cls, spec):
+    """Lasers and cannons point straight up, down, left or right (a laser aimed nowhere never
+    finds the end of its beam, and the game hangs)."""
+    def check(item, what):
+        shooter = _record(cls, spec, item, what)
+        _need(abs(shooter.dx) + abs(shooter.dy) == 1, f"{what} must point up, down, left or right")
+        return shooter
+    return lambda v, what: _items(v, what, 64, check)
+
+
+_LEVEL = {
+    "name": _text(40, empty=False), "tagline": _text(80), "intro": _text(160),
+    "theme": _NAME, "music": _NAME, "rows": _rows_of, "legend": _legend,
+    "triggers": _many(Trigger, _TRIGGER), "brutal_triggers": _many(Trigger, _TRIGGER),
+    "saws": _many(SawDef, _SAW), "brutal_saws": _many(SawDef, _SAW),
+    "lasers": _aimed(LaserDef, _LASER), "cannons": _aimed(CannonDef, _CANNON), "winds": _many(WindDef, _WIND),
+    "dark": _flag, "act": _num(0, 9, whole=True), "edits": _edits,
+    "waypoints": lambda v, w: _items(v, w, 256, _tuple(_TILE_COL, _TILE_ROW)),
+    "blink_period": _num(0.3, 10),
+    "time_limit": lambda v, w: None if v is None else _num(5, 600)(v, w),
+}
+
+
+def from_dict(data, number):
+    """A LevelDef from untrusted data shaped like to_dict's. Raises ValueError for anything off.
+    `number` is the caller's (a pack's levels get numbers when loaded); any number in the data is ignored."""
+    _need(type(data) is dict, "a level must be an object")
+    data = {k: v for k, v in data.items() if k != "number"}
+    return _record(LevelDef, _LEVEL, data, "", number=number)
 
 
 def _rows(*parts):
@@ -324,7 +513,7 @@ LEVELS = [
             "..P" + "." * 19 + "K" + "." * 22 + "qq" + "." * 11 + "K" + ".." + "G" + "." * 10,
             ("#" * 9 + "." * 12 + "#" * 15 + "3333" + "4444" + "5555" + "6666" + "7777" + "#" * 16, 3),
         ),
-        legend={"z": ("spike", "9", True), "q": ("spike", "5", True)},
+        # its legend (z, q, w, r) lives in ACT1_EXTRAS below, which replaces the whole dict
         saws=[SawDef([(14.5, 9), (14.5, 13.5)], speed=4)],
         triggers=[
             Trigger((24, 9, 1, 6), [("move", "1", 0, 6, 0.12), ("shake", 0.35), ("sound", "slam"), ("wait", 0.35),

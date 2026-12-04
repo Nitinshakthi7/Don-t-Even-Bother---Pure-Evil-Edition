@@ -8,6 +8,8 @@
 #   |   |-- CrumbleBlock      cracked, falls shortly after you stand on it
 #   |   |   `-- FakeBlock     looks 100% normal, falls almost instantly
 #   |   |-- InvisibleBlock    invisible until you hit it from below
+#   |   |-- MemoryBlock       always solid, only visible for a moment after you spawn
+#   |   |-- PlateBlock        pressure plate: standing on it works a group
 #   |   |-- SwitchBlock       turns solid / ghostly by itself
 #   |   |   |-- FlipBlock     red & blue swap every time you jump
 #   |   |   `-- BlinkBlock    appear and vanish on a beat
@@ -22,6 +24,7 @@
 #   |-- Door                  the exit
 #   |   `-- FakeDoor          ...or is it
 #   `-- Checkpoint
+#       `-- FakeCheckpoint    lights up, saves nothing
 #
 #   Group                     a named set of Blocks/Spikes that level
 #                             triggers can drop, move, hide or reveal.
@@ -36,7 +39,7 @@ from abc import ABC, abstractmethod
 import pygame
 
 from settings import (TILE, CRUMBLE_DELAY, FAKE_BLOCK_DELAY, HIDDEN_SPIKE_RANGE,
-                      HIDDEN_SPIKE_HEIGHT, DROP_GRAVITY, GOLD, INK, PAPER, MUTED)
+                      HIDDEN_SPIKE_HEIGHT, DROP_GRAVITY, GOLD, INK, PAPER, MUTED, STEEL, MEMORY_SHOW_TIME)
 from utils import ease_in_out, lerp
 from graphics import draw_door
 
@@ -186,6 +189,46 @@ class InvisibleBlock(Block):
         surface.blit(img, (self.rect.x - cam[0], self.rect.y - cam[1] - lift))
 
 
+class MemoryBlock(Block):
+    """Always solid. You get to SEE it for MEMORY_SHOW_TIME seconds after each (re)spawn, then
+    it's gone from view - not from under your feet. Hope you were paying attention."""
+
+    def draw(self, surface, cam, art, t):
+        world = getattr(art, "world", None)         # LevelArt knows its World; the clock lives there
+        left = MEMORY_SHOW_TIME - (world.time if world else 0.0)
+        if left > 0.4 or (left > 0 and int(left * 12) % 2):      # it flickers just before it goes
+            super().draw(surface, cam, art, t)
+            return
+        # gone: four faint corner ticks are all you get
+        r = self.rect.move(-cam[0], -cam[1])
+        col = art.theme["block_detail"]
+        for x, y, dx, dy in ((r.left, r.top, 1, 1), (r.right - 1, r.top, -1, 1),
+                             (r.left, r.bottom - 1, 1, -1), (r.right - 1, r.bottom - 1, -1, -1)):
+            pygame.draw.line(surface, col, (x, y), (x + dx * 6, y), 2)
+            pygame.draw.line(surface, col, (x, y), (x, y + dy * 6), 2)
+
+
+class PlateBlock(Block):
+    """A solid block with a pressure plate on top. Standing on it runs its action on a group, once
+    (the World turns it into a grounded one-shot trigger on the tile above; `trigger` is its index)."""
+
+    def __init__(self, col, row, trigger):
+        super().__init__(col, row)
+        self.trigger = trigger
+
+    def draw(self, surface, cam, art, t):
+        super().draw(surface, cam, art, t)
+        world = getattr(art, "world", None)
+        pressed = world is not None and self.trigger in world.fired
+        r = self.rect.move(-cam[0], -cam[1])
+        lift = 2 if pressed else 7                 # clicked down flush once it has gone off
+        plate = pygame.Rect(r.x + 3, r.y - lift, r.w - 6, lift + 4)
+        pygame.draw.rect(surface, STEEL, plate, border_radius=3)
+        pygame.draw.rect(surface, INK, plate, 2, border_radius=3)
+        for x in (plate.x + 6, plate.right - 7):
+            pygame.draw.circle(surface, INK, (x, plate.centery), 2)
+
+
 class SwitchBlock(Block):
     """Base for blocks that turn solid / ghostly by themselves.
     If a block switches on while you're inside it, it waits until you've left
@@ -212,14 +255,21 @@ class SwitchBlock(Block):
             p = world.player
             self.waiting = rect_overlap(p.x, p.y, p.w, p.h, self.rect)
 
-    def _draw_switch(self, surface, cam, fill, edge):
+    def _draw_switch(self, surface, cam, fill, edge, mark=None):
+        """mark: a shape that tells this block apart without its colour (colour-blind cues)."""
         r = self.rect.move(-cam[0], -cam[1])
         if self.solid:
             pygame.draw.rect(surface, fill, r, border_radius=4)
             pygame.draw.rect(surface, edge, r, 3, border_radius=4)
             light = tuple(min(255, c + 60) for c in fill)
             pygame.draw.rect(surface, light, (r.x + 5, r.y + 5, r.w - 10, 5), border_radius=2)
-        else:
+        if mark == "stripes":
+            for i in (10, 20, 30):
+                pygame.draw.line(surface, edge, (r.x + i, r.bottom - 6), (r.x + i + 8, r.y + 12), 3)
+        elif mark == "dot":
+            pygame.draw.circle(surface, edge, r.center, 6)
+            pygame.draw.circle(surface, (255, 255, 255), r.center, 6, 2)
+        if not self.solid:
             # dashed outline: "this will be here soon"
             for i in range(0, TILE, 8):
                 pygame.draw.line(surface, edge, (r.x + i, r.y + 1), (r.x + i + 4, r.y + 1), 2)
@@ -238,7 +288,9 @@ class FlipBlock(SwitchBlock):
         self.colour = colour
 
     def draw(self, surface, cam, art, t):
-        self._draw_switch(surface, cam, *self.COLOURS[self.colour])
+        # colour-blind cue: red blocks are striped, blue blocks have a dot
+        mark = ("stripes" if self.colour == "red" else "dot") if getattr(art, "colorblind", False) else None
+        self._draw_switch(surface, cam, *self.COLOURS[self.colour], mark)
 
 
 class BlinkBlock(SwitchBlock):
@@ -363,6 +415,7 @@ class Saw(Hazard):
     exactly the same way on every attempt."""
 
     cause = "saw"
+    HIT_SCALE = 0.78              # the deadly circle is a bit smaller than the blade you see
 
     def __init__(self, path, speed=4.0, radius=0.7, active=True, mode="pingpong", saw_id=None, track=True):
         self.points = [((c + 0.5) * TILE, (r + 0.5) * TILE) for c, r in path]
@@ -414,7 +467,7 @@ class Saw(Hazard):
             self._place()
 
     def hits(self, px, py, pw, ph):
-        r = self.radius * 0.78
+        r = self.radius * self.HIT_SCALE
         nx = min(max(self.x, px), px + pw)
         ny = min(max(self.y, py), py + ph)
         return (self.x - nx) ** 2 + (self.y - ny) ** 2 < r * r
@@ -563,6 +616,11 @@ class Checkpoint(Entity):
         for i in range(5, -1, -1):
             pts.append((x + 5 + i * 5, y + 20 + math.sin(self.wave + i * 0.8) * (2 + i * 0.4)))
         pygame.draw.polygon(surface, col, pts)
+
+
+class FakeCheckpoint(Checkpoint):
+    """Looks like a checkpoint. Lights up like a checkpoint. Saves absolutely nothing (the World
+    never takes its spawn). Normal only, like the real ones."""
 
 
 # ================================================================== groups

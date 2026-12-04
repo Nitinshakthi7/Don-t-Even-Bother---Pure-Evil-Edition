@@ -22,8 +22,10 @@ import tempfile
 
 import pygame
 
-from settings import LOW_FX, WEB_BENCH, VIRTUAL_W, VIRTUAL_H, FPS_CAP, GAME_TITLE, GAME_SUBTITLE
+from settings import (LOW_FX, MOBILE, WEB_BENCH, VIRTUAL_W, VIRTUAL_H, FPS_CAP, GAME_TITLE, GAME_SUBTITLE,
+                      TELEMETRY_FILE)
 from utils import SaveManager
+from telemetry import Telemetry
 from controls import Controls
 from audio import AudioManager
 from graphics import make_vignette, make_grain_frames
@@ -117,6 +119,8 @@ class Game:
     def __init__(self, windowed=False, unlock_all=False, start_level=None, save_path=None):
         self.levels = LEVELS
         self.save = SaveManager(len(self.levels), path=save_path, unlock_all=unlock_all)
+        # a throwaway save (demo, tests, replay renders) means a throwaway run: nothing is logged
+        self.telemetry = Telemetry(None if save_path else TELEMETRY_FILE)
         self.session_death_spite = 0   # dying only pays up to a cap each session
         if windowed:
             self.save.settings["fullscreen"] = False
@@ -125,8 +129,12 @@ class Game:
         pygame.display.set_caption(f"{GAME_TITLE} - {GAME_SUBTITLE}")
         self.clock = pygame.time.Clock()
         self.running = True
+        # Phones run the loop at a pace they can keep, because every extra pass is work that crackles the sound and
+        # delays your taps: menus barely move, so 30 a second is plenty. How heavy a frame is decides the rest.
+        self._draw_ema = 0.0
+        self._slow = False
 
-        self.controls = Controls()
+        self.controls = Controls(self.save.settings.get("keys"))
         self.audio = AudioManager(self.save.settings)
         # a full-screen translucent blit every frame; too dear in a browser
         self.vignette = None if LOW_FX else make_vignette(VIRTUAL_W, VIRTUAL_H)
@@ -145,6 +153,9 @@ class Game:
         self._perf_clock = 0.0
         self.demo = False
         self.markers = {}            # death markers per (difficulty, level), kept for the whole session
+        self.coward_offered = set()  # levels the Director already offered Coward Mode on, this session
+        self.act_run = None          # a speedrun of the current act in progress (speedrun.ActRun)
+        self.bribed = None           # (difficulty, level) whose narrator you paid off, until you play another
         self.session_deaths = 0
         self.save_timer = 0.0
 
@@ -257,12 +268,21 @@ class Game:
         self.running = False
 
     # ------------------------------------------------------------ main loop
+    def _frame_rate(self):
+        """Loop passes per second. A computer keeps the original cap; a phone gets 60 in play (30 if it is struggling)
+        and 30 in menus (20 if it is struggling)."""
+        if not (WEB and MOBILE):
+            return FPS_CAP
+        if isinstance(self.scenes.top, GameScene):
+            return 30 if self._slow else 60
+        return 20 if self._slow else 30
+
     async def run(self):
         if WEB_BENCH:
             self.bench_lines = bench_primitives(self.screen)
             self.bench_lines.insert(0, f"{self.screen.get_bitsize()}bpp flags={self.screen.get_flags()}")
         while self.running:
-            dt = min(self.clock.tick(FPS_CAP) / 1000.0, 0.1)
+            dt = min(self.clock.tick(self._frame_rate()) / 1000.0, 0.1)
             self.controls.begin_frame()
             events = pygame.event.get()
             for event in events:
@@ -282,6 +302,9 @@ class Game:
             t_draw = time.perf_counter()
             self.scenes.draw(self.screen)
             t_done = time.perf_counter()
+            # how heavy drawing is (a running average, in ms): above ~14 a phone cannot hold 60, so it is paced down
+            self._draw_ema = self._draw_ema * 0.9 + (t_done - t_draw) * 100.0
+            self._slow = self._draw_ema > 14.0 if not self._slow else self._draw_ema > 11.0
             if self.save.settings["film_grain"] and self.grain:
                 self.grain_index = (self.grain_index + 1) % (len(self.grain) * 2)
                 self.screen.blit(self.grain[self.grain_index // 2], (0, 0))
@@ -303,14 +326,21 @@ class Game:
                 self.save_timer = 0.0
                 self.save.flush()
 
+        self.scenes.leave_all(None)          # closing the window mid-level counts as leaving it
         self.save.save()
+        if WEB:
+            try:
+                import platform as _pf
+                _pf.window.parent.postMessage("deb-exit", "*")
+            except Exception:
+                pass
         pygame.quit()
 
 
 async def main():
     parser = argparse.ArgumentParser(description=f"{GAME_TITLE} - {GAME_SUBTITLE}")
     parser.add_argument("--windowed", action="store_true", help="start in a window instead of fullscreen")
-    parser.add_argument("--level", type=int, help="jump straight into a level (1-10)")
+    parser.add_argument("--level", type=int, help=f"jump straight into a level (1-{len(LEVELS)})")
     parser.add_argument("--unlock-all", action="store_true", help="unlock every level")
     parser.add_argument("--demo", action="store_true", help="watch the game play every level by itself")
     parser.add_argument("--brutal", action="store_true", help="with --demo: watch the Brutal runs")
@@ -332,7 +362,7 @@ async def main():
     # the audio callback shares the main thread with the game and cannot always
     # refill in time, and every underrun is an audible click. A bigger buffer
     # costs a little latency on sound effects and stops the crackling.
-    pygame.mixer.pre_init(44100, -16, 2, 2048 if WEB else 512)
+    pygame.mixer.pre_init(44100, -16, 2, (4096 if MOBILE else 2048) if WEB else 512)
     pygame.init()
     if args.demo:
         # the demo uses a throwaway save so it never touches your real progress

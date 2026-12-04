@@ -1,12 +1,13 @@
 # dev_tools/build_web.py - package the game for browsers with pygbag.
 #
-#   python dev_tools/build_web.py           build into build/web
-#   python dev_tools/build_web.py --serve   build and serve it on localhost:8000
+#   python dev_tools/build_web.py              build into build/web
+#   python dev_tools/build_web.py --serve      build and serve it on localhost:8000
+#   python dev_tools/build_web.py --game-only  just the game bundle: no site folder, no itch zip
 #
 # pygbag packs every file in the folder you point it at, which on a working
 # copy means your personal save, its backups and the test suite all end up
 # inside the download. This stages a clean copy first and ships only what the
-# game needs to run: the modules, and the solver replays the ghost races use.
+# game needs to run: the modules, the solver replays the ghost races use, and the shipped level packs.
 
 import argparse
 import json
@@ -32,7 +33,9 @@ STAGE = os.path.join(ROOT, "build", f"deb-{VERSION}")
 
 # what the browser build actually needs
 KEEP_DIRS = [os.path.join("dev_tools", "solutions"),      # ghost racing reads these
-             "sounds"]                                    # baked audio, so no numpy is needed
+             "sounds",                                    # baked audio, so no numpy is needed
+             "packs"]                                     # the shipped level packs
+NEVER = ("rage_save*", "my_levels.json", "*.tmp")         # your save and your own levels stay home
 SKIP_NAMES = {"build", "__pycache__", "tests", ".git"}
 SKIP_SUFFIX = (".pyc", ".md", ".txt")
 
@@ -61,7 +64,7 @@ def stage():
         if not os.path.isdir(source):
             continue
         target = os.path.join(STAGE, relative)
-        shutil.copytree(source, target)
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns(*NEVER))
         shipped += sum(len(files) for _, _, files in os.walk(target))
     return shipped
 
@@ -180,6 +183,8 @@ def main():
     parser = argparse.ArgumentParser(description="Build the browser version.")
     parser.add_argument("--serve", action="store_true", help="serve it on localhost:8000 afterwards")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--game-only", action="store_true",
+                        help="build the game bundle only: no site folder, no itch zip")
     args = parser.parse_args()
 
     count = stage()
@@ -187,7 +192,8 @@ def main():
                for r, _, fs in os.walk(STAGE) for f in fs)
     print(f"staged {count} files, {size / 1024:.0f} KB, in {STAGE}")
 
-    leaked = [f for r, _, fs in os.walk(STAGE) for f in fs if f.startswith("rage_save")]
+    leaked = [f for r, _, fs in os.walk(STAGE) for f in fs
+              if f.startswith("rage_save") or f == "my_levels.json"]
     if leaked:
         raise SystemExit(f"refusing to build: a save file got staged ({leaked})")
 
@@ -211,6 +217,9 @@ def main():
     web_dir = os.path.join(STAGE, "build", "web")
     if os.path.isdir(web_dir):
         stretch_canvas(web_dir)
+        if args.game_only:
+            print(f"game bundle built: {web_dir}")
+            return
         write_host_config(web_dir)
         site = assemble_site(web_dir)
         size = sum(os.path.getsize(os.path.join(r, f))

@@ -18,13 +18,61 @@ import pickle
 import pygame
 
 from settings import (TILE, SPRING_VELOCITY, JUMP_VELOCITY, DEFAULT_ARROW_SPEED, PLAYER_W, PLAYER_H, DIFFICULTIES, PHYSICS_HZ,
-                      CRUMBLE_DELAY, FAKE_BLOCK_DELAY, DROP_GRAVITY)
+                      CRUMBLE_DELAY, FAKE_BLOCK_DELAY, DROP_GRAVITY, SHIELD_TIME, UNSHIELDED,
+                      MEMORY_SHOW_TIME, TOOLS, GRAVITY, FALL_GRAVITY_MULT, MAX_FALL_SPEED)
 from player import Player
 from utils import approach
-from enemies import Crawler, SpikeCrawler, Mimic, Swooper, Sentry, Echo, Cannon, Laser, KeyItem
-from traps import (FlipBlock, BlinkBlock, ConveyorBlock, IceBlock, SwitchBlock)
+from builder import GROUP_ACTIONS
+from levels import Trigger, PLATE_ACTIONS
+from enemies import Crawler, SpikeCrawler, Mimic, Swooper, Sentry, Oracle, Learner, Echo, Cannon, Laser, KeyItem
+from traps import (FlipBlock, BlinkBlock, ConveyorBlock, IceBlock, SwitchBlock, MemoryBlock, PlateBlock)
 from traps import (Block, CrumbleBlock, FakeBlock, InvisibleBlock, Spike, HiddenSpike, Saw, Arrow,
-                   Spring, Door, FakeDoor, Checkpoint, Group, rect_overlap)
+                   Spring, Door, FakeDoor, Checkpoint, FakeCheckpoint, Group, rect_overlap)
+
+# MAP LEGEND: every character a level map can use, in one place (one character = one 40x40 tile).
+# char -> (kind, what it does). Levels can add their own characters through `legend`
+# (blocks or spikes that belong to a trigger group). Tests and level validation read this table,
+# so a new map character must be added here as well as in World.reset / _parse_static.
+TILES = {
+    ".": ("empty", "nothing"),
+    "#": ("solid", "solid ground"),
+    "~": ("fake", "fake wall: looks solid, walk straight through it"),
+    "P": ("spawn", "player spawn"),
+    "G": ("door", "the real exit door"),
+    "X": ("fake", "fake exit door: kills you"),
+    "K": ("checkpoint", "checkpoint (Normal only)"),
+    "B": ("spring", "spring"),
+    "^": ("spike", "spike, points away from the block it sits on"),
+    "v": ("spike", "spike forced to point down"),
+    "<": ("spike", "spike forced to point left"),
+    ">": ("spike", "spike forced to point right"),
+    "h": ("hidden", "hidden spike: pops up when you walk over it"),
+    "c": ("crumble", "cracked block: falls after you stand on it"),
+    "x": ("fake", "fake block: looks like ground, falls instantly"),
+    "i": ("invisible", "invisible block: appears when you hit it from below"),
+    "e": ("enemy", "crawler: walks, turns at edges, can be stomped"),
+    "S": ("enemy", "spike crawler: walks, can't be stomped"),
+    "m": ("enemy", "mimic: jumps when you jump"),
+    "u": ("enemy", "swooper: hangs from the ceiling, dives at where you were"),
+    "o": ("enemy", "sentry: shoots at you"),
+    "k": ("key", "key: the exit stays locked until you grab it"),
+    "R": ("switch", "red flip block: solid until you jump"),
+    "U": ("switch", "blue flip block: solid once you jump"),
+    "T": ("switch", "blink block, first phase"),
+    "Y": ("switch", "blink block, second phase"),
+    "{": ("conveyor", "conveyor pushing left"),
+    "}": ("conveyor", "conveyor pushing right"),
+    "I": ("ice", "ice: you keep sliding"),
+    "M": ("memory", f"memory floor: always solid, only visible for {MEMORY_SHOW_TIME:g} s after you spawn"),
+    "C": ("checkpoint", "lying checkpoint: lights up, saves nothing (Normal only)"),
+    "O": ("enemy", "oracle: shoots at where you're going to be"),
+    "N": ("enemy", "learner: learns your jump rhythm, then hops on it"),
+    **{d: ("group", f"solid block in trigger group {d}") for d in "123456789"},
+}
+
+# Every action a trigger can run (see World.do_action and TriggerRunner)
+TRIGGER_ACTIONS = {"drop", "move", "vanish", "appear", "say", "shake", "sound", "goal", "saw", "fire",
+                   "reverse", "dark", "echo", "wait", "repeat"}
 
 # Map characters that are drawn as a normal-looking block (used for auto-tiling)
 LOOKS_SOLID = set("#~x123456789{}I")
@@ -83,6 +131,46 @@ def apply_edits(level_def, difficulty):
     return ["".join(r) for r in rows]
 
 
+def validate_level(defn):
+    """Every mistake a level can hide, checked in both difficulties. Returns a list of messages
+    (empty = fine). The World itself silently ignores these, so tests call this instead."""
+    problems = []
+    plates = {ch for ch, entry in defn.legend.items() if entry and entry[0] == "plate"}
+    for ch, entry in defn.legend.items():
+        if len(entry) < 3 or entry[0] not in ("block", "spike", "plate"):
+            problems.append(f"level {defn.number}: legend {ch!r} -> {entry!r} is not a block, spike or plate")
+        elif ch in plates and (len(entry) != 4 or entry[2] is not True or entry[3] not in PLATE_ACTIONS):
+            problems.append(f"level {defn.number}: plate {ch!r} -> {entry!r} must be "
+                            f"(\"plate\", group, True, one of {', '.join(PLATE_ACTIONS)})")
+    for mode in ("normal", "brutal"):
+        brutal = mode == "brutal"
+        tag = f"level {defn.number} ({mode})"
+        text = "".join(apply_edits(defn, mode))
+        for ch in "PG":
+            if text.count(ch) != 1:
+                problems.append(f"{tag}: needs exactly one {ch!r}, has {text.count(ch)}")
+        unknown = set(text) - set(TILES) - set(defn.legend)
+        if unknown:
+            problems.append(f"{tag}: unknown map characters {sorted(unknown)}")
+        # a plate works a group; it isn't part of one
+        groups = {defn.legend[ch][1] if ch in defn.legend else ch
+                  for ch in set(text) - plates if ch in defn.legend or ch.isdigit()}
+        for ch in sorted(plates & set(text)):
+            if defn.legend[ch][1] not in groups:
+                problems.append(f"{tag}: plate {ch!r} works group {defn.legend[ch][1]!r}, which is not on the map")
+        saw_ids = {s.saw_id for s in list(defn.saws) + (list(defn.brutal_saws) if brutal else [])}
+        for trig in list(defn.triggers) + (list(defn.brutal_triggers) if brutal else []):
+            for action in trig.actions:
+                kind = action[0]
+                if kind not in TRIGGER_ACTIONS:
+                    problems.append(f"{tag}: unknown trigger action {kind!r}")
+                elif kind in GROUP_ACTIONS and action[1] not in groups:
+                    problems.append(f"{tag}: {kind!r} uses group {action[1]!r}, which is not on the map")
+                elif kind == "saw" and action[1] not in saw_ids:
+                    problems.append(f"{tag}: 'saw' switches on saw {action[1]!r}, which does not exist")
+    return problems
+
+
 class TriggerRunner:
     """Runs one trigger's action list over time (handles 'wait' and 'repeat')."""
 
@@ -122,10 +210,17 @@ class TriggerRunner:
 
 
 class World:
-    def __init__(self, level_def, difficulty="normal"):
+    def __init__(self, level_def, difficulty="normal", assist=None, tools=frozenset()):
+        """assist is Coward Mode ({"shields": n, "checkpoints": bool}, see director.assists);
+        tools are the unlockable moves in play ("double_jump", "dash").
+        Neither - the solver, races, clean runs - is the game exactly as designed."""
+        self.tools = frozenset(tools) & frozenset(TOOLS)
         self.defn = level_def
         self.difficulty = difficulty
         self.diff = DIFFICULTIES[difficulty]
+        if assist and assist.get("checkpoints"):
+            self.diff = {**self.diff, "checkpoints": True}
+        self.max_shields = assist.get("shields", 0) if assist else 0
         self.rows = apply_edits(level_def, difficulty)
         self.nrows = len(self.rows)
         self.cols = len(self.rows[0])
@@ -142,7 +237,7 @@ class World:
 
         self._shared = _Shared()
         self._shared.share(self._shared, self.defn, self.rows, self.grid, self.ghosts, self.static_spikes,
-                           self.static_spike_buckets, self.trigger_defs, self.saw_defs, self.diff)
+                           self.static_spike_buckets, self.trigger_defs, self.saw_defs, self.diff, self.plates)
         for trig in self.trigger_defs:
             self._shared.share(trig, trig.actions)
 
@@ -166,7 +261,7 @@ class World:
         if ch in LOOKS_SOLID:
             return True
         entry = self._legend(ch)
-        return bool(entry and entry[0] == "block" and entry[2])
+        return bool(entry and entry[0] in ("block", "plate") and entry[2])
 
     def _spike_direction(self, col, row):
         if self.looks_solid(col, row + 1):
@@ -187,15 +282,21 @@ class World:
         self.checkpoints = []
         self.static_spikes = []
         self.static_spike_buckets = {}
+        self.plates = {}                  # (col, row) of a pressure plate -> index of its trigger
         forced = {"v": "down", "<": "left", ">": "right"}
         for r, row in enumerate(self.rows):
             for c, ch in enumerate(row):
-                if ch == "~":
+                plate = self.defn.legend.get(ch)
+                if plate and plate[0] == "plate":
+                    # standing on the plate = standing in the tile above it: a grounded one-shot trigger
+                    self.plates[(c, r)] = len(self.trigger_defs)
+                    self.trigger_defs.append(Trigger((c, r - 1, 1, 1), [(plate[3], plate[1])], grounded=True))
+                elif ch == "~":
                     self.ghosts.append((c, r))
                 elif ch == "P":
                     self.spawn = (c * TILE + (TILE - PLAYER_W) // 2, (r + 1) * TILE - PLAYER_H)
-                elif ch == "K" and self.diff["checkpoints"]:
-                    self.checkpoints.append(Checkpoint(c, r))
+                elif ch in "KC" and self.diff["checkpoints"]:
+                    self.checkpoints.append((Checkpoint if ch == "K" else FakeCheckpoint)(c, r))
                 elif ch == "^" or ch in forced:
                     spike = Spike(c, r, forced.get(ch) or self._spike_direction(c, r))
                     self.static_spikes.append(spike)
@@ -234,12 +335,19 @@ class World:
         self.state = "play"            # play / dead / won
         self.death_cause = None
         self.time = 0.0
+        self.shields = self.max_shields    # Coward Mode: hits soaked this attempt
+        self.invulnerable = 0.0
         crumble_delay = CRUMBLE_DELAY * self.diff["crumble"]
         fake_delay = FAKE_BLOCK_DELAY * self.diff["fake"]
 
         for r, row in enumerate(self.rows):
             for c, ch in enumerate(row):
                 entry = self._legend(ch)
+                if entry and entry[0] == "plate":
+                    plate = PlateBlock(c, r, self.plates[(c, r)])
+                    self.blocks.append(plate)
+                    self.loose_buckets.setdefault(c // BUCKET, []).append(plate)
+                    continue
                 if entry:
                     kind, group_name, visible = entry[0], entry[1], entry[2]
                     group = self.groups.get(group_name)
@@ -282,6 +390,12 @@ class World:
                     self.enemies.append(Swooper(c, r, self.diff["enemy_speed"]))
                 elif ch == "o":
                     self.enemies.append(Sentry(c, r, rate_mult=self.diff["fire_rate"]))
+                elif ch == "O":
+                    self.enemies.append(Oracle(c, r, rate_mult=self.diff["fire_rate"]))
+                elif ch == "N":
+                    self.enemies.append(Learner(c, r))
+                elif ch == "M":
+                    block = MemoryBlock(c, r)
                 elif ch == "k":
                     self.key = KeyItem(c, r)
                 elif ch in "RU":
@@ -465,6 +579,14 @@ class World:
         p = self.player
         if not p.alive or self.state != "play":
             return
+        if cause not in UNSHIELDED:
+            if self.invulnerable > 0:
+                return
+            if self.shields > 0:
+                self.shields -= 1
+                self.invulnerable = SHIELD_TIME
+                self.emit("shield", x=p.centerx, y=p.centery, left=self.shields)
+                return
         p.alive = False
         self.state = "dead"
         self.death_cause = cause
@@ -476,13 +598,15 @@ class World:
         self.emit("respawn", x=self.player.centerx, y=self.player.centery)
 
     # ================================================================ main step
-    def step(self, dt, move_dir=0, jump_held=False, jump_pressed=False):
+    def step(self, dt, move_dir=0, jump_held=False, jump_pressed=False, dash_pressed=False):
         if self.state == "play":
             self.time += dt
+            if self.invulnerable > 0:
+                self.invulnerable = max(0.0, self.invulnerable - dt)
         self._run_triggers(dt)
         self._move_groups(dt)
         if self.state == "play":
-            self._move_player(dt, move_dir, jump_held, jump_pressed)
+            self._move_player(dt, move_dir, jump_held, jump_pressed, dash_pressed)
         p = self.player
         for obj in self.busy:
             obj.update(self, dt)
@@ -526,6 +650,9 @@ class World:
             self.echo.update(self, dt)
         if self.state == "play":
             self._check_interactions()
+        limit = self.defn.time_limit                 # a finale's clock: per attempt, no shield saves you
+        if limit is not None and self.state == "play" and self.time >= limit:
+            self.kill("time")
 
     def _run_triggers(self, dt):
         p = self.player
@@ -577,7 +704,7 @@ class World:
                     if self.solids_touching(p.x, p.y, p.w, p.h):
                         self.kill("crush")
 
-    def _move_player(self, dt, move_dir, jump_held, jump_pressed):
+    def _move_player(self, dt, move_dir, jump_held, jump_pressed, dash_pressed=False):
         p = self.player
         if self.reverse:
             move_dir = -move_dir
@@ -588,7 +715,14 @@ class World:
         under = self.blocks_under_player() if p.on_ground else []
         p.grip = 0.08 if any(isinstance(b, IceBlock) for b in under) else 1.0
         belt = next((b.direction for b in under if isinstance(b, ConveyorBlock)), 0)
-        if p.control(dt, move_dir, jump_held):
+        jumped = p.control(dt, move_dir, jump_held)
+        if self.tools:                          # tools off: none of this runs
+            air_jumped, dashed = p.use_tools(dt, self.tools, jumped, jump_pressed, dash_pressed,
+                                             lambda: self._lands_within_buffer(dt))
+            jumped = jumped or air_jumped
+            if dashed:
+                self.emit("dash", x=p.centerx, y=p.centery)
+        if jumped:                              # a mid-air jump is still a jump: mimics and flip blocks hear it
             self.emit("jump", x=p.centerx, y=p.bottom)
             self._on_player_jump()
         for area, fx, fy in self.winds:
@@ -642,6 +776,10 @@ class World:
 
         # ---- are we standing on something? (1 pixel probe = no flicker)
         p.on_ground = bool(self.solids_touching(p.x, p.y + p.h, p.w, 1)) and p.vy >= 0
+        if self.tools and p.on_ground:
+            p.air_jump = True
+            if not p.dashing:                   # a dash that carries you off a ledge was this airtime's
+                p.air_dash = True
         if p.on_ground:
             for b in self.blocks_under_player():
                 if isinstance(b, CrumbleBlock) and b.timer is None:
@@ -654,10 +792,27 @@ class World:
         if p.y > self.kill_y:
             self.kill("fall")
 
+    def _lands_within_buffer(self, dt):
+        """Double jump only: would a jump pressed this step still be buffered when you touch down?
+        Then it belongs to the ordinary jump, and the extra one stays in your pocket."""
+        # ponytail: assumes you keep your speed and the ground stays put (no wind, belts or moving
+        # blocks); a wrong guess only costs that one press
+        p = self.player
+        x, y, vy = p.x, p.y, p.vy               # control() has already applied this step's gravity
+        for _ in range(int(p.buffer_time / dt) - 1):
+            x += p.vx * dt
+            y += vy * dt
+            if vy >= 0 and self.solids_touching(x, y + p.h, p.w, 1):
+                return True
+            vy = min(vy + GRAVITY * (FALL_GRAVITY_MULT if vy > 0 else 1.0) * dt, MAX_FALL_SPEED)
+        return False
+
     def _on_player_jump(self):
         for e in self.enemies:
             if isinstance(e, Mimic):
                 e.on_player_jump()
+            elif isinstance(e, Learner):
+                e.hear_jump(self.time)
         flips = [b for b in self.switch_blocks if isinstance(b, FlipBlock)]
         if flips:
             self.flip_state = not self.flip_state
@@ -720,6 +875,9 @@ class World:
                 for other in self.checkpoints:
                     other.active = False
                 cp.active = True
+                if isinstance(cp, FakeCheckpoint):            # same flag, same glow, no spawn
+                    self.emit("fake_checkpoint", x=cp.rect.centerx, y=cp.rect.top)
+                    continue
                 self.checkpoint_spawn = cp.spawn
                 self.emit("checkpoint", x=cp.rect.centerx, y=cp.rect.top)
         for door in self.doors:
