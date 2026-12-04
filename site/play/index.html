@@ -41,6 +41,9 @@
     display: grid; place-items: center; align-content: center; gap: 2px; touch-action: none; cursor: pointer; padding: 0; font: 900 clamp(12px, 3.4vh, 17px)/1 "Arial Black", Impact, sans-serif; letter-spacing: .08em; }
   #jump svg { width: 36%; height: 36%; pointer-events: none; }
   #jump.on { background: var(--lit); border-color: var(--gold); color: var(--gold); transform: scale(.95); }
+  /* only while a level is being played with the dash tool on (the game says when); sits just above jump */
+  #dash { width: min(calc(var(--col) - 20px), 20vh, 88px); height: auto; aspect-ratio: 1; margin-top: auto; border-radius: 50%; border: 4px solid #7ad7ff;
+    font: 900 clamp(11px, 3vh, 15px)/1 "Arial Black", Impact, sans-serif; letter-spacing: .08em; }
 
   /* portrait: the game needs a wide screen */
   #rotate { position: fixed; inset: 0; z-index: 20; background: #0b0810; color: var(--paper); flex-direction: column; align-items: center; justify-content: center; gap: 22px; text-align: center; padding: 24px; }
@@ -79,6 +82,7 @@
       <button class="btn" id="kbd" aria-label="Type"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.1M10 10h.1M13.5 10h.1M17 10h.1M7 14h10"/></svg></button>
       <button class="btn" id="fs" aria-label="Full screen" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div>
+    <button class="btn" id="dash" data-tap="dash" aria-label="Dash" hidden>DASH</button>
     <button id="jump" aria-label="Jump"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 21 18H3z"/></svg>JUMP</button>
   </div>
 </div>
@@ -124,6 +128,7 @@
     jump:    { key: "ArrowUp",    code: "ArrowUp",    kc: 38 },   /* jump + "up" in the game; not Space, which also types a space in the name box */
     pause:   { key: "p",          code: "KeyP",       kc: 80 },
     restart: { key: "r",          code: "KeyR",       kc: 82 },
+    dash:    { key: "x",          code: "KeyX",       kc: 88 },
     back:    { key: "Escape",     code: "Escape",     kc: 27 },
     enter:   { key: "Enter",      code: "Enter",      kc: 13 },
     bksp:    { key: "Backspace",  code: "Backspace",  kc: 8 }
@@ -233,6 +238,7 @@
       try { frame.contentWindow.__leaving = true; } catch (x) {}
       location.href = "../"; return;
     }
+    if (e.data === "deb-dash-on" || e.data === "deb-dash-off") { $("dash").hidden = e.data === "deb-dash-off"; return; }
     var d = e.data; if (!d || d.deb !== "fullscreen") return;
     try { if (d.on) { if (!inFs() && rfs) rfs.call(de); } else if (inFs()) goFs(); } catch (x) {}
   });
