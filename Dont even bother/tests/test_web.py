@@ -129,13 +129,12 @@ class TestWeb(unittest.TestCase):
 
     def test_the_clipboard_goes_through_the_page(self):
         share = os.path.join(self.folder, "share_code.txt")
-        self.assertEqual(packs.copy("DEB1L:abc", share), "clipboard")
-        self.assertEqual(self.window.copied, ["DEB1L:abc"])
+        self.window.answer = "DEB1L:abc"                                       # OK on the copy box
+        self.assertEqual(packs.copy("DEB1L:abc", share), "manual")
         self.assertEqual(self.window.prompts[-1], (WEB_LINES["copy_prompt"], "DEB1L:abc"))
-        del self.window.navigator.clipboard                                    # no clipboard API: still the box
-        self.assertEqual(packs.copy("DEB1L:xyz", share), "clipboard")
-        self.assertEqual(self.window.prompts[-1][1], "DEB1L:xyz")
-        self.window.prompt = None                                              # ...and no box either
+        self.window.answer = None                                              # Cancel
+        self.assertIsNone(packs.copy("DEB1L:abc", share))
+        self.window.prompt = None                                              # no box at all
         self.assertIsNone(packs.copy("DEB1L:xyz", share))
 
         del self.window.prompt                                                 # the class's own again
@@ -143,7 +142,6 @@ class TestWeb(unittest.TestCase):
             self.window.answer = answer
             self.assertEqual(packs.paste(share), pasted)
         self.assertFalse(os.path.exists(share))                                # a browser never gets a file
-
 
 class TestTaps(unittest.TestCase):
     """Real finger events through touch.py, the SceneManager and Controls, a frame at a time."""
@@ -201,6 +199,28 @@ class TestTaps(unittest.TestCase):
         """The middle of this screen's tap button for `key`."""
         return next(rect.center for rect, k in self.game.scenes.top.taps if k == key)
 
+    def choose(self, label):
+        """A finger on the Actions button, then on one entry of the menu it opens."""
+        self.tap(self.scenes.ACTION_BUTTON.center, echo=True)
+        sheet = self.game.scenes.top
+        self.assertIsInstance(sheet, self.scenes.ActionScene, "no Actions menu")
+        self.game.scenes.draw(self.game.screen)
+        self.tap(next(item for item in sheet.menu.items if item.label == label).rect.center, echo=True)
+
+    def confirm(self):
+        """A finger on the highlighted button of the dialog on screen."""
+        self.game.scenes.draw(self.game.screen)
+        self.tap(self.game.scenes.top.menu.current.rect.center, echo=True)
+
+    def pad(self, window, action):
+        """One press on the page's own touch pad, delivered the way the game gets it."""
+        from browser_bridge import BrowserInput
+        setattr(window, "__debReadControls", lambda: json.dumps([[], [action], None]))
+        self.game.controls.begin_frame()
+        BrowserInput(window).update(self.game)
+        self.game.scenes.update(1 / 60, [])
+        self.game.scenes.draw(self.game.screen)
+
     def next_scene(self):
         scene = self.game.scenes.pending
         self.game.scenes.pending, self.game.scenes.fade_dir, self.game.scenes.fade = None, 0, 0.0
@@ -216,7 +236,7 @@ class TestTaps(unittest.TestCase):
     # ------------------------------------------------------------ the screens
     def test_race_select_switches_by_tap(self):
         page = self.start(self.scenes.RaceSelectScene(self.game))
-        self.tap(self.button(pygame.K_TAB), echo=True)
+        self.choose("Switch rival")
         self.assertTrue(page.own)                                  # once: not twice and back again
 
     def test_mutator_chips_and_the_daily_are_tappable(self):
@@ -226,8 +246,14 @@ class TestTaps(unittest.TestCase):
         self.assertEqual(page.mutators, {"dark"})
         self.tap(page._chips()[2].center, echo=True)
         self.assertEqual(page.mutators, set())
-        self.tap(self.button(pygame.K_TAB))
+        self.choose("Play today's daily")
         self.assertEqual(self.next_scene().daily, page.today)
+
+    def test_starting_mutators_with_none_picked_says_so(self):
+        self.clear_all()
+        page = self.start(self.scenes.MutatorScene(self.game))
+        self.tap(page._layout()[0].center, echo=True)
+        self.assertEqual(page.note[0], TOUCH_LINES["pick_mutator"])
 
     def test_mutator_chips_click_with_a_mouse_too(self):
         self.game.controls.touch.active = False
@@ -238,89 +264,121 @@ class TestTaps(unittest.TestCase):
     def test_level_select_practice_hint_is_a_button(self):
         page = self.start(self.scenes.LevelSelectScene(self.game, 1))
         self.assertIsNotNone(page._practice_room(1))
-        self.tap(self.button(pygame.K_p))
+        self.choose("Practice this trap")
         self.assertEqual(self.next_scene().tag, "PRACTICE")
 
     def test_packs_copy_paste_and_make_by_tap(self):
         window = fake_browser(self)
         page = self.start(self.scenes.PacksScene(self.game))
-        self.tap(self.button(pygame.K_DOWN))
+        self.pad(window, "right")                                  # the pad has no "down"
         self.assertEqual(page.index, 1)
-        self.tap(self.button(pygame.K_c))
-        self.assertEqual(page.note[0], PACK_LINES["copied"])
-        self.assertTrue(window.copied[0].startswith(packs.LEVEL_PREFIX))
-        window.answer = window.copied[0]
-        self.tap(self.button(pygame.K_v))
+        window.answer = "ok"
+        self.choose("Copy level code")
+        self.confirm()
+        code = window.prompts[-1][1]
+        self.assertTrue(code.startswith(packs.LEVEL_PREFIX))
+        self.assertEqual(self.game.scenes.top.title, "Copy code")
+        self.confirm()
+        window.answer = code
+        self.choose("Paste code")
+        self.confirm()
+        self.assertEqual(self.game.scenes.top.title, "Code ready")
+        self.confirm()
         self.assertEqual(self.next_scene().tag, "CUSTOM")
         self.start(page)
-        self.tap(self.button(pygame.K_e))
+        self.choose("Open editor")
         self.assertIsInstance(self.next_scene(), self.editor.EditorScene)
 
     def test_gallery_buttons_and_no_gif_in_a_browser(self):
         window = fake_browser(self)
         clip = {"level": 1, "mode": "normal", "spawn": None, "code": "1:x", "cause": "spike", "date": "2026-12-03"}
         run = ghosts.encode(bytes(ghosts.pack(*s) for s in ghosts.steps(ghosts.load(1, "normal")["actions"])))
-        self.game.save.data["gallery"] = [dict(clip, code=run), dict(clip, code=run)]
+        self.game.save.data["gallery"] = [dict(clip, code=run) for _ in range(12)]
         page = self.start(self.scenes.GalleryScene(self.game))
-        self.tap(self.button(pygame.K_DOWN))
-        self.assertEqual(page.index, 1)
-        self.tap(self.button(pygame.K_c))
-        self.assertTrue(window.copied[0].startswith(packs.RUN_PREFIX))
+        for _ in range(11):                                        # past the eight rows on screen
+            self.pad(window, "right")
+        self.assertEqual(page.index, 11)
+        self.pad(window, "left")
+        self.assertEqual(page.index, 10)
+        window.answer = "ok"
+        self.choose("Copy replay code")
+        self.confirm()
+        self.assertTrue(window.prompts[-1][1].startswith(packs.RUN_PREFIX))
+        self.confirm()
         with mock.patch.object(self.scenes.gallery, "export_gif") as export:
-            self.tap(self.button(pygame.K_g))
+            self.choose("Save GIF")
             self.frame()
         export.assert_not_called()
         self.assertEqual(page.note[0], WEB_LINES["no_gif"])
 
     def test_skins_titles_and_awards_scroll_by_tap(self):
+        window = fake_browser(self)
         page = self.start(self.scenes.SkinsScene(self.game))
         self.tap(page._tab_rects()[1].center, echo=True)
         self.assertEqual(page.page, "awards")
-        if page._award_scroll_max():
-            self.tap(self.button(pygame.K_DOWN))
-            self.assertEqual(page.award_top, 1)
+        for _ in range(page.AWARD_COLS * page.AWARD_ROWS):
+            self.pad(window, "right")
+        self.assertEqual(page.award_top, min(1, page._award_scroll_max()))
         self.tap(page._tab_rects()[2].center)
         self.assertEqual(page.page, "tools")
+
+    def test_accessibility_rebinding_on_a_phone(self):
+        page = self.start(self.scenes.AccessibilityScene(self.game))
+        index = next(i for i, item in enumerate(page.menu.items) if str(item.action).startswith("key:"))
+        self.tap(page.menu.items[index].rect.center, echo=True)
+        self.assertIsNotNone(page.listening)
+        self.assertIn(page.note[0], [TOUCH_LINES["listening"].format(action=a.lower())
+                                     for a in self.scenes.KEY_LABELS.values()])
+
+    def test_a_replay_on_a_phone_draws_its_banner(self):
+        scene = self.start(self.scenes.GameScene(self.game, 1, demo=[]))
+        self.assertEqual(scene._demo_label(), TOUCH_LINES["replay"])
 
     def test_the_editor_is_all_buttons_and_saves_in_a_browser(self):
         window = fake_browser(self)
         page = self.start(self.editor.EditorScene(self.game, self.title()))
         self.assertEqual(self.game.controls.touch.mode, "none")       # no corner BACK over the map
-        self.assertEqual({k for _, k in page.taps}, {k for _, k in self.editor.TAPS})
-        screen = pygame.Rect(0, 0, VIRTUAL_W, VIRTUAL_H)
-        for rect, _ in page.taps:
-            self.assertTrue(screen.contains(rect) and not rect.colliderect(self.editor.TRAY), rect)
-        self.tap(self.button(pygame.K_e), echo=True)
-        self.assertEqual(page.tile, "~")                               # one tile on, not two
-        self.tap(self.button(pygame.K_RIGHT))
-        self.tap(self.button(pygame.K_UP))
-        self.tap(self.button(pygame.K_SPACE))
-        self.assertEqual(page.rows[page.cell[1]][page.cell[0]], "~")
-        self.tap(self.button(pygame.K_DELETE))
-        self.assertEqual(page.rows[page.cell[1]][page.cell[0]], ".")
-        self.tap(self.button(pygame.K_EQUALS))
-        self.assertEqual(page.width, 52)
+        chip = self.editor.CHIPS[self.editor.PALETTE.index("#")]
+        self.tap(chip.center, echo=True)
+        self.assertEqual(page.tile, "#")
+        cell = pygame.Rect(page.grid_rect().x + 10 * self.editor.CELL, page.grid_rect().y + 5 * self.editor.CELL,
+                           self.editor.CELL, self.editor.CELL)
+        self.tap(cell.center, echo=True)
+        self.assertEqual(page.rows[page.cell[1]][page.cell[0]], "#")
+        while page.width <= self.editor.VIEW_COLS:                    # wider than the screen
+            self.choose("Widen map")
+            if isinstance(self.game.scenes.top, self.scenes.ChoiceScene):
+                self.confirm()
+        start = page.view
+        self.pad(window, "right")
+        self.assertGreater(page.view, start)                          # the pad scrolls the map
+        self.pad(window, "left")
+        self.assertEqual(page.view, start)
         page._proved(win_run(page.level()), 5.0)
         self.assertEqual(page.note[0], TOUCH_LINES["proved"])
-        self.tap(self.button(pygame.K_s))
+        self.choose("Save")
         self.assertEqual(page.note[0], WEB_LINES["saved"])
         listed = self.scenes.PacksScene(self.game)
         self.assertEqual([p.file for p, _ in listed.rows][-1], packs.MY_LEVELS)
         self.assertEqual(listed.rows[-1][0].verified, [True])
         self.assertIn(packs.MY_KEY, window.localStorage)
-        self.tap(self.button(pygame.K_c))
-        self.assertTrue(window.copied[-1].startswith(packs.LEVEL_PREFIX))
-        self.tap(self.button(pygame.K_t))
+        window.answer = "ok"
+        self.choose("Copy code")
+        self.confirm()
+        self.assertTrue(window.prompts[-1][1].startswith(packs.LEVEL_PREFIX))
+        self.confirm()
+        self.choose("Test play")
         self.assertIsInstance(self.next_scene(), self.scenes.SandboxScene)
-        self.tap(self.button(pygame.K_ESCAPE))                         # saved: BACK just leaves
+        self.start(page)
+        self.choose("Leave editor")                                   # saved: just leaves
         self.assertIsInstance(self.next_scene(), self.scenes.TitleScene)
 
-    def test_unsaved_warning_names_the_button(self):
+    def test_unsaved_edits_warn_before_leaving(self):
         page = self.start(self.editor.EditorScene(self.game, self.title()))
         page.paint(10, 5, "#")
-        self.tap(self.button(pygame.K_ESCAPE))
-        self.assertEqual(page.note[0], TOUCH_LINES["unsaved"])
-        self.assertNotEqual(page.note[0], EDITOR_LINES["unsaved"])
+        self.choose("Leave editor")
+        self.assertIsInstance(self.game.scenes.top, self.scenes.ChoiceScene)
+        self.assertIsNone(self.game.scenes.pending)
 
     # ------------------------------------------------------------ in play
     def test_the_page_is_told_when_to_show_its_dash_button(self):

@@ -112,6 +112,11 @@ class TestEditor(unittest.TestCase):
         self.assertEqual({"".join(r[48:]) for r in rows[:-3]}, {"...."})
         for _ in range(10):
             self.frame(key(pygame.K_MINUS))
+            if isinstance(self.game.scenes.top, self.scenes.ChoiceScene):
+                self.assertEqual(self.scene.width, 48)             # the door would be cropped
+                self.game.scenes.top.menu.index = 1
+                self.game.controls.pressed.add("confirm")
+                self.frame()
         self.assertEqual(self.scene.width, 32)                       # and no narrower
         self.assertEqual(self.scene.note[2], BLOOD)
 
@@ -158,15 +163,23 @@ class TestEditor(unittest.TestCase):
         self.scene.paint(10, 5, "#")
         self.game.controls.pressed.add("back")
         self.frame()
+        self.assertIsInstance(self.game.scenes.top, self.scenes.ChoiceScene)
+        self.game.controls.pressed.add("confirm")
+        self.frame()
         self.assertIs(self.game.scenes.top, self.scene)
-        self.assertEqual(self.scene.note[0], EDITOR_LINES["unsaved"])
         self.game.controls.pressed.add("back")
+        self.frame()
+        self.game.scenes.top.menu.index = 1
+        self.game.controls.pressed.add("confirm")
         self.frame()
         self.assertIsInstance(self.game.scenes.pending, self.scenes.TitleScene)
 
     def test_copy_shares_a_code_that_reads_back(self):
         with mock.patch.object(packs, "copy", return_value="clipboard") as copy:
             self.frame(key(pygame.K_c))
+            self.assertFalse(copy.called)
+            self.game.controls.pressed.add("confirm")
+            self.frame()
         defn, proof = packs.read_level_code(copy.call_args[0][0])
         self.assertEqual((defn.rows, proof), (self.scene.level().rows, None))
 

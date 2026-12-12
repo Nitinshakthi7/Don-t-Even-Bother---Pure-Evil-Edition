@@ -78,6 +78,12 @@ class TestScenes(unittest.TestCase):
             if until():
                 return
 
+    def click_choice(self):
+        scene = self.game.scenes.top
+        scene.draw(self.game.screen)
+        event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=scene.menu.current.rect.center)
+        self.game.scenes.update(1 / 60, [event])
+
     def die(self, scene, cause="spike"):
         scene.world.kill(cause)
         scene._process_world_events()
@@ -255,8 +261,9 @@ class TestScenes(unittest.TestCase):
     def test_awards_page_scrolls_and_keeps_secrets(self):
         page = self.start(self.scenes.SkinsScene(self.game))
         page.page = "awards"
+        page.AWARD_ROWS = 2                                                   # a short screen: 16 awards don't fit
         page.award_top = page._award_scroll_max()
-        self.assertGreater(page.award_top, 0)                                 # 15 awards don't fit on one screen
+        self.assertGreater(page.award_top, 0)
         self.play(lambda: False, 3)
 
 
@@ -318,9 +325,19 @@ class TestScenes(unittest.TestCase):
                   save.spite, list(self.game.markers.get(("normal", 1), [])))
         replay = self.start(self.scenes.SandboxScene(self.game, 1, lambda: self.scenes.TitleScene(self.game),
                                                      clip=save.data["gallery"][0]))
-        self.play(lambda: self.game.scenes.top is not replay, 3000)
+        self.play(lambda: replay.finish is not None, 3000)
         self.assertEqual(replay.world.state, "dead")                           # it played out the death...
-        self.assertIsInstance(self.game.scenes.top, self.scenes.TitleScene)   # ...then went back
+        self.assertIs(self.game.scenes.top, replay)                           # ...and asked what next ("Replay finished")
+        real, self.game.controls = self.game.controls, Controls()
+        try:
+            self.game.controls.begin_frame()
+            esc = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+            self.game.controls.process_event(esc)
+            self.game.scenes.update(1 / 60, [esc])
+        finally:
+            self.game.controls = real
+        self.play(lambda: self.game.scenes.top is not replay, 600)
+        self.assertIsInstance(self.game.scenes.top, self.scenes.TitleScene)   # Esc is Back
         self.assertEqual((save.data["total_deaths"], save.level_stats(1)["deaths"], len(save.data["gallery"]),
                           save.spite, list(self.game.markers.get(("normal", 1), []))), before)
         self.assertEqual(self.events()[-1]["event"], "leave")                 # only the real level was logged
@@ -329,11 +346,14 @@ class TestScenes(unittest.TestCase):
         scene = self.start(self.scenes.GameScene(self.game, 1))
         self._hold_right_until_dead(scene)
         folder = tempfile.mkdtemp()
-        old_base, self.scenes.SAVE_DIR = self.scenes.SAVE_DIR, folder         # keep the game folder clean
+        old_base, self.scenes.SAVE_DIR = self.scenes.SAVE_DIR, folder       # keep the game folder clean
         try:
             page = self.start(self.scenes.GalleryScene(self.game))
             self.play(lambda: False, 3)
             page._save_code(self.game.audio)                                  # no clipboard here: the file
+            self.click_choice()
+            self.assertEqual(self.game.scenes.top.title, "Code saved")
+            self.game.scenes.pop()
             with open(os.path.join(folder, "share_code.txt"), encoding="utf-8") as f:
                 clip, shared = self.game.save.data["gallery"][0], packs.read_run_code(f.read())
             self.assertEqual((shared["level"], shared["mode"], shared["code"]), (clip["level"], clip["mode"], clip["code"]))
@@ -461,12 +481,12 @@ class TestScenes(unittest.TestCase):
         self.play(lambda: False, 3)                            # draws "PRACTICE", not "201"
 
     def test_a_click_on_the_next_act_arrow_only_changes_act(self):
-        """Card 10 of Act I sits under the right arrow: one click used to switch act and then play
-        "card 10" of the new, shorter act (IndexError)."""
+        """A click on NEXT ACT switches act and nothing else: it used to fall through to the card under the
+        pointer and play "card 10" of the new, shorter act (IndexError). The act buttons now sit in the header,
+        clear of the cards, and must stay that way."""
         page = self.start(self.scenes.LevelSelectScene(self.game, 1))
-        overlap = page.arrows[1].clip(page._layout()[9])
-        self.assertTrue(overlap.width and overlap.height)
-        page.update(1 / 60, [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=overlap.center)])
+        self.assertFalse(any(page.arrows[1].colliderect(card) for card in page._layout()))
+        page.update(1 / 60, [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=page.arrows[1].center)])
         self.assertEqual((page.act, page.index), (2, 0))
         self.assertIsNone(self.game.scenes.pending)                           # and nothing started
 
@@ -577,24 +597,35 @@ class TestScenes(unittest.TestCase):
         try:
             page = self.start(self.scenes.PacksScene(self.game, folder=folder))
             self.assertEqual(page.rows, [])
-            page.update(1 / 60, [v])
-            self.assertIsNone(self.game.scenes.pending)                        # nothing to paste
+            def read():
+                page.update(1 / 60, [v])
+                self.assertEqual(self.game.scenes.top.title, "Paste a code")
+                self.click_choice()
+            read()
+            self.assertEqual(self.game.scenes.top.title, "Can't open this code")
+            self.game.scenes.pop()
+            self.assertIsNone(self.game.scenes.pending)
             for junk in ("DEB1L:garbage", "my shopping list"):
                 with open(share, "w", encoding="utf-8") as f:
                     f.write(junk)
-                page.update(1 / 60, [v])
-                self.assertIn("Nice try", page.note[0])
+                read()
+                self.assertEqual(self.game.scenes.top.title, "Can't open this code")
+                self.game.scenes.pop()
             self.assertEqual(self.scenes.clip_text("X" * 80, 18, 290)[-3:], "...")   # long names stay in their column
             code = ghosts.encode(bytes(ghosts.pack(*s) for s in ghosts.steps(ghosts.load(201, "normal")["actions"])))
             with open(share, "w", encoding="utf-8") as f:
                 f.write(packs.run_code(201, "normal", None, code))
-            page.update(1 / 60, [v])
+            read()
+            self.assertEqual(self.game.scenes.top.title, "Code ready")
+            self.assertIsNone(self.game.scenes.pending)
+            self.click_choice()
             watch = self.game.scenes.pending
             self.assertEqual((watch.number, watch.clip["code"], watch.tag), (201, code, "PRACTICE"))
             self.game.scenes.pending, self.game.scenes.fade_dir = None, 0
             with open(share, "w", encoding="utf-8") as f:
                 f.write(packs.level_code(campaign.find(2)))
-            page.update(1 / 60, [v])
+            read()
+            self.click_choice()
             self.assertEqual(self.game.scenes.pending.defn.rows, campaign.find(2).rows)
             self.game.scenes.pending, self.game.scenes.fade_dir = None, 0
             page.update(1 / 60, [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e)])

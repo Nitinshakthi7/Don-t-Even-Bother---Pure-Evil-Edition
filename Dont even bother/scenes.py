@@ -23,7 +23,7 @@ from settings import (CURRENCY, VIRTUAL_W, VIRTUAL_H, FIXED_DT, MAX_STEPS_PER_FR
                       TROLL_REVEAL_LINES, HIDDEN_AWARD_TEXT, BRIBE_LINES, SAVE_DIR, GALLERY_LINES,
                       DEATH_GALLERY_SIZE, MUTATORS, MUTATOR_NAMES, MUTATOR_HINTS, MUTATOR_LINES, PRACTICE_HINT,
                       TEXT_SCALES, KEY_LABELS, ACCESS_LINES, PACK_LINES, PROOF_LINES, FINALE_LINES,
-                      TOOLS, TOOL_NAMES, TOOL_HINTS, TOOL_LINES, BOARD_SIZE)
+                      TOOLS, TOOL_NAMES, TOOL_HINTS, TOOL_LINES, BOARD_SIZE, TOUCH_LINES, WEB_LINES)
 import bonus
 import campaign
 import packs
@@ -999,17 +999,27 @@ class SkinsScene(Scene):
             audio.play("ui_back")
             self.game.scenes.switch(TitleScene(self.game))
 
+    def _tab_words(self):
+        """(word, x, width) of the page names at the top, shared by drawing and tapping."""
+        x = 48
+        for word in ("DEB", "/", *[p.upper() for p in self.PAGES]):
+            width = render_text(word, 18, look.PAPER, "mono", True).get_width()
+            yield word, x, width
+            x += width + 24
+
+    def _tab_rects(self):
+        """A finger-sized box around each page name."""
+        return [pygame.Rect(x - 10, 14, width + 20, 56)
+                for word, x, width in self._tab_words() if word.lower() in self.PAGES]
+
     def _draw_tabs(self, surface, title, status, hints):
         """Page chrome: DEB / SKINS / AWARDS / TOOLS with the current page in paper and underlined."""
         look.page(surface, None, title, hints, device=look.device(self.game), status=status)
-        x = 48
-        for word in ("DEB", "/", *[p.upper() for p in self.PAGES]):
+        for word, x, width in self._tab_words():
             live = word.lower() == self.page
-            img = render_text(word, 18, look.PAPER if live else look.RED, "mono", True)
-            surface.blit(img, (x, 32))
+            surface.blit(render_text(word, 18, look.PAPER if live else look.RED, "mono", True), (x, 32))
             if live:
-                pygame.draw.rect(surface, look.PAPER, (x, 54, img.get_width(), 3))
-            x += img.get_width() + 24
+                pygame.draw.rect(surface, look.PAPER, (x, 54, width, 3))
 
     def _draw_tools(self, surface):
         save = self.game.save
@@ -4216,9 +4226,9 @@ class PacksScene(Scene):
         if not self.rows:
             return
         old = self.index
-        if controls.consume("up"):
+        if controls.consume("up") or controls.consume("left"):      # a phone's pad has no "down"
             self.index = max(0, self.index - 1)
-        if controls.consume("down"):
+        if controls.consume("down") or controls.consume("right"):
             self.index = min(len(self.rows) - 1, self.index + 1)
         rows = self._layout()
         for e in events:
@@ -4372,7 +4382,9 @@ class GalleryScene(Scene):
 
     def _queue_export(self):
         clip = self.clips[self.index]
-        if self._playable(clip):
+        if settings.WEB:                                  # no Pillow in a browser
+            self._say(WEB_LINES["no_gif"], BLOOD)
+        elif self._playable(clip):
             self.exporting = clip
         else:
             self._say(GALLERY_LINES["damaged"], BLOOD)
@@ -4403,9 +4415,9 @@ class GalleryScene(Scene):
                 ("Save GIF", self._queue_export)]):
             return
         old = self.index
-        if controls.consume("up"):
+        if controls.consume("up") or controls.consume("left"):      # a phone's pad has no "down"
             self.index = max(0, self.index - 1)
-        if controls.consume("down"):
+        if controls.consume("down") or controls.consume("right"):
             self.index = min(len(self.clips) - 1, self.index + 1)
         rows = self._layout()
         for e in events:

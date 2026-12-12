@@ -11,6 +11,7 @@ import random
 import pygame
 
 import packs
+import settings
 import look
 from graphics import TileArt, draw_text, panel, dim
 from enemies import Crawler, SpikeCrawler, Mimic, Swooper, Sentry, Oracle, Learner, KeyItem
@@ -284,6 +285,12 @@ class EditorScene(Scene):
             return
         preview_copy(self.game, packs.level_code(defn, self.proof), "level")
 
+    def _scroll(self, columns):
+        """Slide the view along the map, keeping the cursor on screen."""
+        cols = min(self.width, VIEW_COLS)
+        self.view = clamp(self.view + columns, 0, self.width - cols)
+        self.cell[0] = clamp(self.cell[0], self.view, self.view + cols - 1)
+
     def _step(self, dx, dy):
         """Move the keyboard cursor one tile; holding paint (or DEL) draws (or erases) as it goes."""
         old = tuple(self.cell)
@@ -370,6 +377,10 @@ class EditorScene(Scene):
             brush = int(controls.consume("next_tab")) - int(controls.consume("previous_tab"))
             if brush:
                 self._pick(brush)
+        elif look.device(self.game) == "touch":          # the pad's arrows scroll a wide map
+            dx = int(controls.consume("right")) - int(controls.consume("left"))
+            if dx:
+                self._scroll(dx * 4)
         for e in events:
             if e.type == pygame.KEYDOWN:
                 if e.key in ARROWS:
@@ -410,9 +421,7 @@ class EditorScene(Scene):
                 if e.y:
                     self._pick(-1 if e.y > 0 else 1)
                 if e.x:                                  # a sideways wheel scrolls the map
-                    cols = min(self.width, VIEW_COLS)
-                    self.view = clamp(self.view + (1 if e.x > 0 else -1) * 4, 0, self.width - cols)
-                    self.cell[0] = clamp(self.cell[0], self.view, self.view + cols - 1)
+                    self._scroll(4 if e.x > 0 else -4)
         if controls.consume("confirm"):
             self.paint(*self.cell, self.tile)
         if controls.consume("back"):
