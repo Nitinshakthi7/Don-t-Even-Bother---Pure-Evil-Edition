@@ -1,3 +1,4 @@
+<!doctype html>
 <html lang="en-us"><script>
 // The game lives in a fixed-size frame that the outer page scales to the window. Its own "fullscreen" request
 // is handed to the outer page, so this frame never resizes (the engine does not re-scale after a resize).
@@ -20,13 +21,52 @@ window.addEventListener("message", function (e) {
 window.addEventListener("blur", function (e) {
   try { if (window.parent !== window && window.parent.document.hasFocus()) e.stopImmediatePropagation(); } catch (x) {}
 }, true);
+window.addEventListener("keydown", function (e) {
+  if (window.parent !== window && e.ctrlKey && e.shiftKey && e.key === "Backspace") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    window.parent.postMessage({ deb: "page-focus" }, location.origin);
+  }
+}, true);
 // The page around the game says how much the game frame is scaled down (a phone shows it small).
 // Grow the loading screen's text and PLAY button to compensate, so they stay readable and easy to tap.
 window.addEventListener("message", function (e) {
-  var d = e.data; if (!d || d.deb !== "ui") return;
+  var d = e.data; if (e.source !== window.parent || e.origin !== location.origin || !d || d.deb !== "ui") return;
   var k = +d.k || 1, s = document.documentElement.style;
-  s.setProperty("--ui", Math.max(1, Math.min(2, 0.62 / k))); s.setProperty("--btn", Math.max(1, Math.min(2.6, 1 / k)));
+  s.setProperty("--ui", Math.max(1, Math.min(2.5, 1 / k)));
+  s.setProperty("--btn", Math.max(1, Math.min(1.3, 0.7 / k)));
+  document.documentElement.classList.toggle("compact", k < 0.72);
 });
+
+(function () {
+  var held = new Set(), pressed = new Set(), updated = false, name = null;
+  var actions = new Set(["left", "right", "jump", "pause", "back", "restart", "dash"]);
+  window.__debReadControls = function () {
+    if (!updated) return "";
+    var state = JSON.stringify([Array.from(held), Array.from(pressed), name]);
+    pressed.clear(); updated = false; name = null;
+    return state;
+  };
+  window.__debNameEntry = function (value) {
+    if (window.parent !== window) window.parent.postMessage({ deb: "name", value: value }, location.origin);
+  };
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent || e.origin !== location.origin || !e.data) return;
+    var message = e.data;
+    if (message.deb === "control" && actions.has(message.action)) {
+      if (message.down && !held.has(message.action)) pressed.add(message.action);
+      if (message.down) held.add(message.action);
+      else held.delete(message.action);
+      updated = true;
+    } else if (message.deb === "submit-name" && typeof message.value === "string") {
+      name = message.value.slice(0, 24);
+      updated = true;
+    }
+  });
+})();
+</script><script>
+// If the game engine script itself cannot be fetched, tell the loading screen so it can offer Retry.
+window.addEventListener("error", function (e) { var t = e.target; if (t && t.id === "site") { window.__dblEngineFailed = true; if (window.__dblFail) window.__dblFail("engine"); } }, true);
 </script><script src="https://pygame-web.github.io/cdn/0.9.3/pythons.js" type=module id="site" data-python="python3.12" data-LINES=42 data-COLUMNS=132 data-os="vtx,snd,gui" async defer>#<!--
 
 print("""
@@ -50,11 +90,11 @@ import json
 from pathlib import Path
 
 # do not rename
-async def custom_site():
+async def load_game():
     import embed
     platform.document.body.style.background = "#7f7f7f"
 
-    platform.window.transfer.hidden = true
+    platform.window.transfer.hidden = True
     platform.window.canvas.style.visibility = "visible"
 
 
@@ -72,11 +112,17 @@ async def custom_site():
             with zipfile.ZipFile(archive) as zip_ref:
                 zip_ref.extractall(appdir.as_posix())
     else:
+        import base64
+        import io
         import tarfile
-        async with platform.fopen("deb-v27.tar.gz", "rb") as archive:
-            tar = tarfile.open(fileobj=archive, mode="r:gz")
+        while not platform.window.__debArchiveData:
+            if platform.window.__debLoadFailed:
+                return
+            await asyncio.sleep(.05)
+        archive = io.BytesIO(base64.b64decode(str(platform.window.__debArchiveData)))
+        platform.window.__debArchiveData = ""
+        with tarfile.open(fileobj=archive, mode="r:gz") as tar:
             tar.extractall(path=appdir.as_posix(), filter='tar')
-            tar.close()
 
     # preloader will change to work dir and prepend it to sys.path
     platform.run_main(PyConfig, loaderhome= appdir / "assets", loadermain=None)
@@ -88,23 +134,11 @@ async def custom_site():
 
     main = appdir / "assets" / "main.py"
 
-    # TODO: test for window.webkitAudioContext and block aio loop until gesture if accessing media manager play
-    # before a gesture is recorded ( touch or click )
-
-    # test/wait user media interaction
-    if not platform.window.MM.UME:
-
-        # now that apk is mounted we have access to font cache
-        # but we need to fill __file__ that is not yet set
-        __import__(__name__).__file__ = main
-
-        # now make a prompt
-        msg  = "Ready to start ! Please click/touch page"
-        platform.window.infobox.innerText = msg
-        print("\n"*4, f"    * Waiting for media user engagement. {msg} *" , "\n"*4)
-
-        while not platform.window.MM.UME:
-            await asyncio.sleep(.1)
+    platform.window.__debReady()
+    while not platform.window.__debLaunchRequested:
+        if platform.window.__debLoadFailed:
+            return
+        await asyncio.sleep(.05)
 
     # start async top level machinery if not started and add a console in any case if requested.
     await TopLevel_async_handler.start_toplevel(platform.shell, console=window.python.config.debug)
@@ -129,7 +163,14 @@ async def custom_site():
 
     shell.interactive()
 
-asyncio.run( custom_site() )
+async def custom_site():
+    try:
+        await load_game()
+    except Exception as error:
+        print(f"Could not start game: {error}")
+        platform.window.__dblFail("startup")
+
+asyncio.run(custom_site())
 
 
 
@@ -207,11 +248,10 @@ function show_infobox() {
 
 </script>
 
-    <title>deb-v18</title>
+    <title>Don't Even Bother</title>
     <meta charset="UTF-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="viewport" content="height=device-height, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes"/>
 
@@ -220,7 +260,6 @@ function show_infobox() {
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="preconnect" href="https://pygame-web.github.io" crossorigin>
-    <link rel="preload" href="deb-v27.tar.gz" as="fetch" crossorigin="anonymous">
 
     <style>
         #status {
@@ -320,7 +359,7 @@ function show_infobox() {
     <script src="https://pygame-web.github.io/cdn/0.9.3//browserfs.min.js"></script>
 
 <style id="fill-the-window">
-  html, body { height: 100%; margin: 0; background: #0e0b14; overflow: hidden; }
+  html, body { height: 100%; margin: 0; background: #000 !important; overflow: hidden; }
   canvas.emscripten, canvas#canvas, canvas#canvas3d {
     width: 100% !important; height: 100% !important;
     max-width: 100% !important; max-height: 100% !important;
@@ -329,52 +368,77 @@ function show_infobox() {
   }
 </style>
 <style id="dbl-style">
-  #dbl{--disp:"Arial Black","Helvetica Neue",Helvetica,Arial,sans-serif;position:fixed;inset:0;z-index:2147483000;background:#0b0810;color:#f3ecdf;
-    font-family:"Helvetica Neue",Helvetica,Arial,"Liberation Sans",sans-serif;overflow:hidden;transition:opacity .8s ease,transform .8s ease,visibility .8s}
-  #dbl.done{opacity:0;visibility:hidden;pointer-events:none;transform:scale(1.04)}
-  #dbl-cv{position:absolute;inset:0;width:100%;height:100%}
-  #dbl .shade{position:absolute;inset:0;pointer-events:none;
-    background:linear-gradient(90deg,rgba(10,6,16,.9) 0%,rgba(10,6,16,.5) 42%,rgba(10,6,16,0) 70%),linear-gradient(0deg,rgba(10,6,16,.92) 0%,rgba(10,6,16,0) 40%),radial-gradient(ellipse at 60% 40%,transparent 50%,rgba(5,3,10,.55) 100%)}
-  #dbl .pane{position:absolute;left:max(24px,5vw);right:max(24px,5vw);bottom:max(26px,5vh)}
-  #dbl .logo{font-family:var(--disp);text-transform:uppercase;line-height:.86;font-size:clamp(34px,5.4vw,78px);margin-bottom:clamp(14px,3vh,30px);color:#f3ecdf;text-shadow:.045em .045em 0 #5e0d22}
-  #dbl .logo span{display:block}#dbl .logo .b{font-size:1.66em}
-  #dbl .logo small{display:block;margin-top:.9em;font:800 max(.2em,10px)/1 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.55em;color:#f2456a;text-shadow:none}
-  #dbl .card{max-width:min(560px,100%);min-height:118px;padding:16px 22px;background:rgba(14,10,22,.62);border-left:3px solid #ff8a3d;border-radius:0 10px 10px 0;backdrop-filter:blur(6px);transition:opacity .4s,transform .4s}
-  #dbl .card.swap{opacity:0;transform:translateY(8px)}
-  #dbl .card b{display:block;font-weight:800;font-size:calc(clamp(17px,2vw,22px)*var(--ui,1));line-height:1.25}
-  #dbl .card p{margin:6px 0 0;font-size:calc(clamp(13px,1.4vw,16px)*var(--ui,1));color:#ece4f3;line-height:1.45}
-  #dbl .card small{display:block;margin-top:6px;font-size:calc(13px*var(--ui,1));color:#a99db6}
-  #dbl .status{margin:clamp(14px,3vh,28px) 0 30px;min-height:1.4em;font-size:calc(clamp(15px,1.8vw,22px)*var(--ui,1));font-weight:600}
-  #dbl .bar{position:relative;height:4px;background:rgba(255,255,255,.22);border-radius:2px}
-  #dbl .fill{position:absolute;inset:0;transform-origin:0 50%;transform:scaleX(0);background:#ff8a3d;border-radius:2px}
-  #dbl .blank{position:absolute;top:-23px;left:0;width:20px;height:20px;margin-left:-10px;border-radius:5px 5px 4px 4px;background:#f6efe2;box-shadow:inset 0 -5px 0 #ddd3c2;animation:dbl-hop .55s infinite cubic-bezier(.3,.8,.5,1)}
-  #dbl .blank::before{content:"";position:absolute;left:4px;top:5px;width:3px;height:7px;background:#100a16;box-shadow:8px 0 0 #100a16}
-  #dbl .blank::after{content:"";position:absolute;left:-1px;right:-1px;top:12px;height:4px;background:#f2456a}
-  @keyframes dbl-hop{45%{transform:translateY(-9px)}}
-  #dbl .foot{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-top:22px;font-size:calc(14px*var(--ui,1));color:#d8cfe2}
-  #dbl .pct{font:900 clamp(34px,4.6vw,58px)/.9 var(--disp);color:#f3ecdf;font-variant-numeric:tabular-nums}
-  #dbl .pct::after{content:"%"}
-  #dbl .go{display:none;padding:calc(15px*var(--btn,1)) calc(52px*var(--btn,1));border:0;border-radius:999px;font:900 calc(18px*var(--btn,1))/1 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.3em;text-transform:uppercase;color:#120610;cursor:pointer;
-    background:linear-gradient(90deg,#f0305a,#ff8a3d);box-shadow:0 0 0 0 rgba(255,122,69,.5);animation:dbl-p 1.3s infinite;transition:transform .1s}
-  #dbl .go:hover{transform:scale(1.04)}#dbl .go:active{transform:scale(.97)}
-  @keyframes dbl-p{70%{box-shadow:0 0 0 16px rgba(255,122,69,0)}}
-  #dbl .hint{display:none;font-size:calc(10px*var(--ui,1));letter-spacing:.22em;text-transform:uppercase;color:#a99db6;margin-top:8px;text-align:center}
-  @media (max-width:640px){#dbl .foot{flex-wrap:wrap}#dbl .go{order:3;width:100%}}
-  @media (prefers-reduced-motion:reduce){#dbl *{animation:none!important}}
+  /* ===== loading screen (design study: loading.html) =====
+     Scoped to #dbl so nothing leaks into the engine's own elements. Only real actions are focusable. */
+  #dbl{--red:#ff5145;--paper:#fff1d5;--pad:clamp(24px,4.7vw,120px);--size:clamp(15px,min(1.13vw,2.28vh),31px);
+    --sans:Arial,"Segoe UI",Tahoma,"Helvetica Neue",Helvetica,"Liberation Sans","DejaVu Sans","Noto Sans",sans-serif;
+    --disp:Impact,"Arial Narrow","Helvetica Neue Condensed Black","Liberation Sans Narrow","DejaVu Sans Condensed",sans-serif;
+    position:fixed;inset:0;z-index:2147483000;overflow-x:hidden;overflow-y:auto;background:#0c0b10;color:#fff8eb;font:16px/1.3 var(--sans);
+    transition:opacity .45s ease,visibility .45s}
+  #dbl.done{opacity:0;visibility:hidden;pointer-events:none}
+  #dbl *{box-sizing:border-box}
+  #dbl .m{position:relative;isolation:isolate;width:100%;height:100%;min-height:420px;overflow:hidden}
+  #dbl .art,#dbl .shade{position:absolute;inset:0;z-index:-2;overflow:hidden}
+  #dbl .art canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:67% 44%;opacity:0;transition:opacity .65s ease}
+  #dbl .shade{z-index:-1;background:linear-gradient(0deg,#08070bf7 0%,#09080bdc 10%,#08080b6b 27%,transparent 47%),linear-gradient(90deg,#0b090cd9 0%,#0b090c91 24%,#0b090c22 49%,transparent 64%)}
+  #dbl-stack{position:absolute;bottom:max(5.5vh,env(safe-area-inset-bottom));left:max(var(--pad),env(safe-area-inset-left));right:max(var(--pad),env(safe-area-inset-right));font-size:calc(var(--size)*var(--ui,1))}
+  #dbl-brand{display:block;width:clamp(174px,min(19vw,39vh),500px);height:auto;margin:0 0 1.05em -.13em;filter:drop-shadow(3px 4px 0 #100b0dbb)}
+  #dbl-tip{background:rgba(12,10,15,.82);border-left:3px solid var(--red);width:min(34em,100%);padding:.92em 1.15em .88em;border-radius:0 5px 5px 0;line-height:1.33}
+  #dbl-tip h1{font:800 1.15em/1.18 var(--sans);margin:0 0 .38em;color:#fff8eb}
+  #dbl-tip p{margin:0}
+  #dbl-hint{display:block;margin-top:.42em;font-size:.84em;color:#e4d9cd}
+  #dbl-joke{font-size:1.12em;font-weight:700;margin:.84em 0 0;text-shadow:0 2px 4px #000;min-height:1.25em}
+  #dbl-track{position:relative;margin:2.53em 0 .77em;height:max(3px,.18em);background:#fff1d552}
+  #dbl-fill{height:100%;width:var(--v,0%);background:var(--red)}
+  #dbl-track.unk{background:repeating-linear-gradient(120deg,#c5bbae 0 5px,transparent 5px 10px)}
+  #dbl-track.unk #dbl-fill,#dbl-track.unk #dbl-runner,#dbl-track.hide{display:none}
+  #dbl-track.hide{visibility:hidden;display:block}
+ #dbl-runner{position:absolute;left:clamp(1.15em,var(--v,0%),100% - 1.15em);width:2.3em;height:2.3em;bottom:.03em;transform:translateX(-50%);overflow:visible}
+  #dbl-runner .tail{transform-origin:25px 32px;animation:dbl-flap .54s ease-in-out infinite alternate}
+  #dbl-runner .bd{animation:dbl-hop .55s ease-in-out infinite alternate}
+  @keyframes dbl-flap{to{transform:rotate(16deg)}}@keyframes dbl-hop{to{transform:translateY(-3px)}}
+  #dbl footer{display:flex;align-items:baseline;justify-content:space-between;gap:1em;line-height:1.1}
+  #dbl footer .l{display:flex;flex-wrap:wrap;gap:.3em 1.4em;align-items:baseline}
+  #dbl-stage{font-size:.85em;color:#e5dbcf}
+  #dbl-cap{font-style:normal;font-size:.85em;color:#c9beb0}
+  #dbl-pct{font:1.95em/1 var(--disp);font-variant-numeric:tabular-nums;min-width:3ch;text-align:right}
+  #dbl button{font:inherit;cursor:pointer;border:1px solid #a59e95;background:#211e22;color:var(--paper);padding:.65em 1em;font-weight:bold;touch-action:manipulation}
+  #dbl button:hover{background:var(--paper);color:#161418}
+  #dbl button:focus-visible,#dbl a:focus-visible{outline:3px solid var(--paper);outline-offset:3px;box-shadow:0 0 0 3px #0c0b0d}
+  #dbl-actions{display:flex;align-items:center;gap:1em;margin-top:1em;flex-wrap:wrap}
+  #dbl-actions:empty,#dbl-joke:empty{display:none}
+ #dbl-actions .pri{background:var(--red);color:#130f11;border:2px solid #100e10;box-shadow:4px 4px #080708;padding:.64em 2.4em;font-size:calc(1em*var(--btn,1));min-height:44px}
+  #dbl-actions .pri:hover{background:var(--paper);color:#130f11}
+  #dbl-actions a{color:var(--paper);font-weight:bold;border:1px solid #a59e95;background:#211e22;padding:.65em 1em;text-decoration:none}
+  #dbl-actions a:hover{background:var(--paper);color:#161418}
+  #dbl.still *{animation:none!important;transition:none!important}
+ .compact #dbl-brand{width:160px;margin-bottom:.6em}
+ .compact #dbl-tip{width:min(620px,100%);padding:.6em .85em}
+ .compact #dbl-track{margin:1.5em 0 .4em}
+ .compact #dbl-actions{position:absolute;right:0;bottom:3.5em;max-width:45%;gap:.45em}
+ .compact #dbl-actions span{display:none}
+  @media(prefers-reduced-motion:reduce){#dbl *{animation:none!important;transition:none!important}}
+  @media(max-aspect-ratio:6/5){#dbl .art canvas{object-position:74% 45%}#dbl-tip{width:min(28em,100%)}}
+  @media(max-aspect-ratio:4/5){#dbl .m{min-height:670px}#dbl .art{bottom:auto;height:min(65%,126vw);-webkit-mask-image:linear-gradient(black 86%,transparent);mask-image:linear-gradient(black 86%,transparent)}#dbl .art canvas{object-position:84% 46%}#dbl .shade{background:linear-gradient(0deg,#0b0a0f 0%,#0b0a0f 35%,#0b0a0f90 47%,transparent 69%)}#dbl-stack{bottom:max(4vh,env(safe-area-inset-bottom));font-size:calc(clamp(15px,2vh,21px)*var(--ui,1))}#dbl-brand{width:min(46vw,23vh);margin-bottom:.7em}#dbl-tip{width:100%;background:#141216}#dbl-joke{font-size:1em}#dbl-track{margin-top:2.2em}}
+  @media(max-height:590px) and (orientation:landscape){#dbl .m{min-height:320px}#dbl{--size:clamp(12px,2.7vh,16px)}#dbl-brand{width:31vh;margin-bottom:.35em}#dbl-tip{padding:.5em .9em;width:min(30em,43vw)}#dbl-stack{bottom:max(3vh,env(safe-area-inset-bottom))}#dbl-joke{margin-top:.45em}#dbl-track{margin:1.8em 0 .3em}#dbl-runner{width:1.8em;height:1.8em}#dbl-actions{position:absolute;right:0;bottom:4.5em}#dbl-actions span{display:none}#dbl-pct{font-size:1.5em}}
+  @media(max-width:600px) and (orientation:portrait){#dbl .m:has(#dbl-actions button){min-height:780px}#dbl-actions span{display:none}}
+  @media(max-width:360px){#dbl .m{min-height:740px}}
 </style>
 </head>
 
 <body>
-    <div id="dbl" role="status" aria-label="Don't Even Bother, loading">
-        <canvas id="dbl-cv" aria-hidden="true"></canvas>
-        <div class="shade"></div>
-        <div class="pane">
-            <div class="logo"><span class="a">Don't Even</span><span class="b">Bother</span><small>Pure Evil Edition</small></div>
-            <div class="card" id="dbl-card"><b></b><p></p><small></small></div>
-            <div class="status" id="dbl-status">Counting the spikes. Twice…</div>
-            <div class="bar"><div class="fill" id="dbl-fill"></div><div class="blank" id="dbl-blank"></div></div>
-            <div class="foot"><span id="dbl-loc">Loading Act I · The Ruins</span><button class="go" id="dbl-go" type="button">Play</button><span class="pct" id="dbl-pct">0</span></div>
-            <div class="hint" id="dbl-hint">or press Enter</div>
+    <div id="dbl" role="region" aria-label="Don't Even Bother. Loading the game.">
+        <div class="m">
+            <div class="art" id="dbl-art" aria-hidden="true"></div><div class="shade" aria-hidden="true"></div>
+            <div id="dbl-stack">
+                <canvas id="dbl-brand" width="860" height="522" role="img" aria-label="Don't Even Bother. Pure Evil Edition."></canvas>
+                <div id="dbl-tip"><h1 id="dbl-h"></h1><p id="dbl-body"></p><span id="dbl-hint"></span></div>
+                <p id="dbl-joke"></p>
+                <div id="dbl-actions"></div>
+                <div id="dbl-track" role="progressbar" aria-label="Game download" aria-valuemin="0" aria-valuemax="100"><div id="dbl-fill"></div>
+                    <svg id="dbl-runner" viewBox="0 0 60 60" aria-hidden="true"><g class="bd" stroke="#140e12" stroke-width="2.5" stroke-linejoin="round"><path class="tail" fill="#ff5145" d="M27 32L14 27 1 32 7 35 3 42 15 37 27 41Z"/><rect x="23" y="12" width="28" height="37" rx="8" fill="#fff1d5"/><path d="M35 22v5m9-5v5" stroke-width="3.3" stroke-linecap="round"/><rect x="21" y="32" width="32" height="8" rx="2" fill="#ff5145"/><path d="M26 49v4h7m10-4v4h7" stroke="#fff1d5" stroke-width="4"/></g></svg></div>
+                <footer><span class="l"><span id="dbl-stage" role="status"></span><i id="dbl-cap"></i></span><span id="dbl-pct" aria-hidden="true"></span></footer>
+            </div>
         </div>
     </div>
 
@@ -523,238 +587,371 @@ frameborder="1"
     </script>
 
     <script>
-    // Loading screen: full-screen scenes from the game (characters + locations) while it loads.
-    // The art runs in a Web Worker (OffscreenCanvas) so it keeps animating while the engine blocks the main thread.
-    function dblMakeScene(ctx, post, reduce) {
-        var W = 0, H = 0, dpr = 1, u = 1, T = 0, stopped = false, last = 0, A = 1, narrow = false, gy = 0, curScene = -1, sx0 = 0, sh0 = 0;
-        var D = 7.5, N = 4;   // seconds per scene, number of scenes
-        function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-        function hash(n) { n = Math.sin(n * 127.1) * 43758.5453; return n - Math.floor(n); }
-        function rgb(c) { return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; }
-        function rr(x, y, w, h, r) { r = Math.max(0, Math.min(r, w / 2, h / 2)); ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
-        /* the game's characters: [body, scarf, outline, eyes, sole, radius, look, crest] */
-        var SK = {
-            blank: [[250, 244, 232], [226, 40, 60], [18, 14, 24], [14, 11, 20], [222, 214, 200], 8, "dots", null],
-            halo: [[255, 252, 240], [255, 204, 77], [18, 14, 24], [14, 11, 20], [240, 232, 200], 13, "calm", "halo"],
-            horns: [[60, 58, 70], [214, 36, 56], [18, 14, 24], [255, 92, 110], [44, 42, 52], 3, "angry", "horns"],
-            summit: [[170, 215, 255], [255, 255, 255], [18, 14, 24], [14, 11, 20], [140, 185, 225], 10, "goggles", "bobble"]
-        };
-        function skin(k, cx, baseY, h, blink) {
-            var s = h / 34, w = 26 * s, x = cx - w / 2, y = baseY - h, r = k[5] * s, i;
-            ctx.save();
-            rr(x - 2 * s, y - 2 * s, w + 4 * s, h + 4 * s, r + s); ctx.fillStyle = rgb(k[2]); ctx.fill();
-            rr(x, y, w, h, r); ctx.fillStyle = rgb(k[0]); ctx.fill();
-            ctx.save(); rr(x, y, w, h, r); ctx.clip(); ctx.fillStyle = rgb(k[4]); ctx.fillRect(x, y + h - 7 * s, w, 7 * s); ctx.fillStyle = rgb(k[1]); ctx.fillRect(x, y + h * .5, w, 5 * s); ctx.restore();
-            var cr = k[7], sc = rgb(k[1]); ctx.fillStyle = sc; ctx.strokeStyle = sc; ctx.lineWidth = 2 * s;
-            if (cr === "halo") { ctx.lineWidth = 3 * s; ctx.beginPath(); ctx.ellipse(cx, y - 7 * s, w * .38, 3.2 * s, 0, 0, 7); ctx.stroke(); }
-            else if (cr === "horns") { ctx.beginPath(); ctx.moveTo(x + s, y + s); ctx.lineTo(x + 3 * s, y - 10 * s); ctx.lineTo(x + 9 * s, y + s); ctx.fill(); ctx.beginPath(); ctx.moveTo(x + w - s, y + s); ctx.lineTo(x + w - 3 * s, y - 10 * s); ctx.lineTo(x + w - 9 * s, y + s); ctx.fill(); }
-            else if (cr === "bobble") { ctx.fillRect(cx - 1.2 * s, y - 4 * s, 2.4 * s, 5 * s); ctx.beginPath(); ctx.arc(cx, y - 6 * s, 4.5 * s, 0, 7); ctx.fillStyle = "#fff"; ctx.fill(); }
-            var l = k[6], e1 = x + 6 * s, e2 = x + 16 * s, ey = y + 8 * s; ctx.fillStyle = rgb(k[3]); ctx.strokeStyle = rgb(k[3]); ctx.lineWidth = 1.8 * s;
-            if (blink) { ctx.fillRect(e1, ey + 5 * s, 4 * s, 1.6 * s); ctx.fillRect(e2, ey + 5 * s, 4 * s, 1.6 * s); }
-            else if (l === "dots") { ctx.fillRect(e1, ey, 4 * s, 8 * s); ctx.fillRect(e2, ey, 4 * s, 8 * s); }
-            else if (l === "calm") { ctx.beginPath(); ctx.arc(e1 + 2 * s, ey + 5 * s, 3 * s, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); ctx.beginPath(); ctx.arc(e2 + 2 * s, ey + 5 * s, 3 * s, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); }
-            else if (l === "angry") { ctx.fillRect(e1, ey + 2 * s, 4 * s, 6 * s); ctx.fillRect(e2, ey + 2 * s, 4 * s, 6 * s); ctx.beginPath(); ctx.moveTo(e1 - 2 * s, ey - s); ctx.lineTo(e1 + 5 * s, ey + 2 * s); ctx.moveTo(e2 + 6 * s, ey - s); ctx.lineTo(e2 - s, ey + 2 * s); ctx.stroke(); }
-            else if (l === "goggles") { ctx.fillStyle = "#bfe8ff"; [e1, e2].forEach(function (ex) { ctx.beginPath(); ctx.arc(ex + 2 * s, ey + 4 * s, 5 * s, 0, 7); ctx.fill(); ctx.strokeStyle = "#1a1220"; ctx.stroke(); ctx.fillStyle = "#0e0b14"; ctx.fillRect(ex + .5 * s, ey + 2 * s, 3 * s, 4 * s); ctx.fillStyle = "#bfe8ff"; }); }
-            ctx.restore();
-        }
-        /* shared pieces */
-        function sky(stops, to) { var g = ctx.createLinearGradient(0, 0, 0, to); for (var i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]); ctx.fillStyle = g; ctx.fillRect(-40, -40, W + 80, H + 80); }
-        function stars(t, n, lim, col) { ctx.fillStyle = col || "#ffe9d6"; for (var i = 0; i < n; i++) { ctx.globalAlpha = A * (.3 + .5 * Math.abs(Math.sin(t * .8 + hash(i) * 6.28))); ctx.fillRect(hash(i + 1) * W, hash(i + 77) * lim, (.6 + hash(i + 9) * 1.5) * u, (.6 + hash(i + 9) * 1.5) * u); } ctx.globalAlpha = A; }
-        function moon(x, y, r, col, glow) { var g = ctx.createRadialGradient(x, y, r * .4, x, y, r * 3.6); g.addColorStop(0, glow); g.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = g; ctx.fillRect(x - r * 3.6, y - r * 3.6, r * 7.2, r * 7.2); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
-        function ridge(x, base, amp, ph) { return base - amp * (.55 + .3 * Math.sin(x * .004 + ph) + .2 * Math.sin(x * .011 + ph * 1.3 + 1) + .1 * Math.sin(x * .023 + ph * .7)); }
-        function hills(t, cols) { for (var l = 0; l < cols.length; l++) { var c = cols[l], dx = t * c[3]; ctx.fillStyle = c[0]; ctx.beginPath(); ctx.moveTo(-10, gy + 2); for (var x = -10; x <= W + 10; x += 10) ctx.lineTo(x, ridge(x + dx, gy - c[1] * H, c[2] * H, 1.3 + l * 1.7)); ctx.lineTo(W + 10, gy + 2); ctx.closePath(); ctx.fill(); } }
-        function ground(top, body, spk) { ctx.fillStyle = body; ctx.fillRect(-40, gy, W + 80, H - gy + 40); ctx.fillStyle = top; ctx.fillRect(-40, gy, W + 80, 5 * u);
-            for (var i = 0; i < 260; i++) { ctx.fillStyle = hash(i) > .5 ? spk[0] : spk[1]; ctx.fillRect(hash(i + 5) * W, gy + 12 * u + hash(i + 50) * (H - gy), (3 + hash(i + 9) * 7) * u, (2 + hash(i + 19) * 3) * u); } }
-        function spikes(x, n, lit) { var sw = 26 * u, sh = 36 * u, i; for (i = 0; i < n; i++) { var bx = x + i * sw, a = lit ? lit(bx + sw / 2) : 1; ctx.globalAlpha = A * a; ctx.fillStyle = "#cfccd9"; ctx.beginPath(); ctx.moveTo(bx, gy); ctx.lineTo(bx + sw / 2, gy - sh); ctx.lineTo(bx + sw, gy); ctx.fill(); ctx.fillStyle = "#8f8ca0"; ctx.beginPath(); ctx.moveTo(bx + sw / 2, gy - sh); ctx.lineTo(bx + sw, gy); ctx.lineTo(bx + sw / 2, gy); ctx.fill(); ctx.fillStyle = "#e0384a"; ctx.beginPath(); ctx.arc(bx + sw / 2, gy - sh + 3 * u, 2.4 * u, 0, 7); ctx.fill(); } ctx.globalAlpha = A; }
-        function portal(x) { var pw = 58 * u, ph = 104 * u; ctx.fillStyle = "#f6c35a"; rr(x - 14 * u, gy - ph - 18 * u, 28 * u, 9 * u, 3 * u); ctx.fill(); ctx.fillStyle = "#0c0810"; ctx.beginPath(); ctx.moveTo(x - pw / 2, gy); ctx.lineTo(x - pw / 2, gy - ph + pw / 2); ctx.arc(x, gy - ph + pw / 2, pw / 2, Math.PI, 0); ctx.lineTo(x + pw / 2, gy); ctx.fill();
-            ctx.strokeStyle = "#ff8a3d"; ctx.lineWidth = 6 * u; ctx.beginPath(); ctx.ellipse(x, gy - ph * .45, 16 * u, 25 * u, 0, 0, 7); ctx.stroke(); ctx.strokeStyle = "#c24a2e"; ctx.lineWidth = 3 * u; ctx.beginPath(); ctx.ellipse(x, gy - ph * .45, 8 * u, 13 * u, 0, 0, 7); ctx.stroke(); }
-        function blob(x, t) { var b = Math.abs(Math.sin(t * 2.2)) * 6 * u, w = 22 * u; ctx.fillStyle = "#79c56b"; ctx.beginPath(); ctx.ellipse(x, gy - 17 * u - b, w, 17 * u + b * .3, 0, Math.PI, 0); ctx.fill(); ctx.fillRect(x - w, gy - 17 * u - b, w * 2, 17 * u + b);
-            ctx.fillStyle = "#2c5a36"; ctx.fillRect(x - 13 * u, gy - 27 * u - b, 7 * u, 4 * u); ctx.fillRect(x + 5 * u, gy - 27 * u - b, 7 * u, 4 * u); ctx.fillStyle = "#14101c"; ctx.fillRect(x - 11 * u, gy - 24 * u - b, 3 * u, 5 * u); ctx.fillRect(x + 6 * u, gy - 24 * u - b, 3 * u, 5 * u); }
-        function saw(x, y, r, t, dir) { ctx.save(); ctx.translate(x, y); ctx.rotate(t * 5 * dir); ctx.fillStyle = "#d6cddd"; ctx.beginPath(); for (var j = 0; j < 24; j++) { var rr2 = j % 2 ? r * .8 : r, an = j / 24 * 6.2832; ctx.lineTo(Math.cos(an) * rr2, Math.sin(an) * rr2); } ctx.fill();
-            ctx.fillStyle = "#8f8ca0"; ctx.beginPath(); ctx.arc(0, 0, r * .62, 0, 7); ctx.fill(); ctx.fillStyle = "#0b0810"; ctx.beginPath(); ctx.arc(0, 0, r * .16, 0, 7); ctx.fill(); ctx.fillStyle = "#e0384a"; for (j = 0; j < 4; j++) { ctx.fillRect(r * .3, -r * .04, r * .22, r * .08); ctx.rotate(1.5708); } ctx.restore(); }
-        function embers(t, n, col) { ctx.fillStyle = col; for (var i = 0; i < n; i++) { var y = ((hash(i + 3) - t * (.03 + hash(i + 8) * .05)) % 1 + 1) % 1; ctx.globalAlpha = A * (.25 + .5 * Math.abs(Math.sin(t * 1.5 + i))); ctx.fillRect(hash(i + 4) * W + Math.sin(t + i) * 10, y * H, (1 + hash(i) * 2.4) * u, (1 + hash(i) * 2.4) * u); } ctx.globalAlpha = A; }
+    // Loading screen. Artwork is drawn here from paths and installed fonts (no images), cached once per scene.
+    // Progress is only ever a real count: the game archive's bytes. Preparing the engine has no count, so it
+    // shows the unmeasured treatment. Nothing here delays readiness; PLAY appears the moment the engine asks for a click.
+    (function () {
+    "use strict";
+    var d = document, $ = function (i) { return d.getElementById(i); };
+    var ov = $("dbl");
+    if (!ov) return;
+    var TAU = Math.PI * 2, W = 1920, H = 1080, c, seed = 7;
+    var coarse = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
+    var Q = coarse ? 0.6 : 1;                       // phones draw the scenes smaller; CSS scales them back up
+    var reducedQ = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+    var quiet = reducedQ.matches;
 
-        /* scene 0: The Ruins (Act I), The Blank at the portal */
-        function sceneRuins(t) {
-            sky([[0, "#1f1233"], [.42, "#4a2447"], [.78, "#a14a50"], [1, "#e0864a"]], gy); stars(t, 150, gy * .6);
-            moon(W * (narrow ? .78 : .74), gy * .22, 62 * u, "#ecc0b8", "rgba(236,192,184,.4)");
-            hills(t, [["#7a436f", .06, .36, 8], ["#55295f", .03, .28, 16], ["#37193f", 0, .2, 28]]);
-            ground("#ec9f5c", "#583a4e", ["#6d4962", "#3d2838"]);
-            portal(W * (narrow ? .9 : .9)); spikes(W * (narrow ? .06 : .78), 4); blob(W * (narrow ? .12 : .52), t);
-            var bob = Math.abs(Math.sin(t * 1.9)) * 6 * u;
-            skin(SK.blank, sx0, gy + 6 * u - bob, sh0, t % 4.6 < .12);
-        }
-        /* scene 1: The Gauntlet (Act II), Masochist in the saw mill */
-        function sceneSaws(t) {
-            sky([[0, "#150a1c"], [.5, "#4a1238"], [.85, "#b81e4a"], [1, "#ff7a45"]], gy); stars(t, 90, gy * .5, "#ffd0da");
-            hills(t, [["#3d0f33", .05, .3, 10], ["#240b25", 0, .2, 20]]);
-            ground("#e0384a", "#26101e", ["#3a1830", "#1a0a16"]);
-            saw(W * (narrow ? .8 : .86), gy - 4 * u, 120 * u * (narrow ? .6 : 1), t, 1); saw(W * (narrow ? .3 : .5), gy - 4 * u, 70 * u * (narrow ? .6 : 1), t, -1);
-            /* hanging saw on an arm */
-            var sx = W * (narrow ? .62 : .78), sw = Math.sin(t * 1.3) * .35; ctx.save(); ctx.translate(sx, -10); ctx.rotate(sw); ctx.fillStyle = "#3a2b45"; ctx.fillRect(-3 * u, 0, 6 * u, H * .3); ctx.restore();
-            saw(sx + Math.sin(sw) * H * .3, Math.cos(sw) * H * .3, 54 * u * (narrow ? .6 : 1), t, 1);
-            embers(t, 60, "#ff8a3d");
-            var hop = Math.abs(Math.sin(t * 1.5));
-            skin(SK.horns, sx0, gy - hop * H * .22, sh0, t % 3.8 < .12);
-        }
-        /* scene 2: The Climb (Act III), the Summiteer near the top */
-        function sceneClimb(t) {
-            sky([[0, "#0d0c1c"], [.5, "#241a4a"], [1, "#6b3a9a"]], H); stars(t, 170, H * .8, "#e8e0ff");
-            moon(W * (narrow ? .25 : .36), H * .22, 54 * u, "#e8dcf0", "rgba(200,180,255,.35)");
-            for (var c = 0; c < 6; c++) { var cy = ((c * .22 + t * .02) % 1.3) * H - .15 * H, cx = (hash(c + 40) * 1.2 - .1) * W; ctx.fillStyle = "rgba(190,170,240,.12)"; ctx.beginPath(); ctx.ellipse(cx, cy, 170 * u, 26 * u, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(cx + 70 * u, cy - 12 * u, 110 * u, 20 * u, 0, 0, 7); ctx.fill(); }
-            var tx = narrow ? W * .6 : Math.min(W - 110 * u, sx0 + 100 * u), tw = 150 * u, rise = (t * 20 * u) % (110 * u);
-            ctx.fillStyle = "#120c22"; ctx.fillRect(tx - tw / 2, -20, tw, H + 40);
-            for (var p = -1; p < 9; p++) { var py = H * .96 - p * 110 * u + rise, side = p % 2 ? -1 : 1, px = side > 0 ? tx + tw / 2 : tx - tw / 2 - 90 * u; ctx.fillStyle = "#1d1336"; ctx.fillRect(px, py, 90 * u, 16 * u); ctx.fillStyle = "#8a6ad8"; ctx.fillRect(px, py, 90 * u, 4 * u); }
-            var by = H * .96 - 4 * 110 * u + rise, bob = Math.abs(Math.sin(t * 1.9)) * 4 * u, hh = (narrow ? .2 : .36) * H;
-            ctx.fillStyle = "#1d1336"; ctx.fillRect(tx - tw / 2 - 90 * u, by, 90 * u, 16 * u); ctx.fillStyle = "#8a6ad8"; ctx.fillRect(tx - tw / 2 - 90 * u, by, 90 * u, 4 * u);
-            var save = gy; gy = by; skin(SK.summit, tx - tw / 2 - 45 * u, by - bob, hh * .62, t % 4.2 < .12); gy = save;
-        }
-        /* scene 3: Lights Out (level 5), the halo is the only light */
-        function sceneDark(t) {
-            ctx.fillStyle = "#07050b"; ctx.fillRect(-40, -40, W + 80, H + 80);
-            var cx = sx0, cyy = gy - (narrow ? .12 : .22) * H, R = H * .62 * (1 + .03 * Math.sin(t * 2));
-            function lit(x) { return clamp(1 - Math.abs(x - cx) / (R * 1.3)); }
-            ctx.fillStyle = "#14101c"; ctx.fillRect(-40, gy, W + 80, H); ctx.fillStyle = "rgba(255,214,120," + .6 * A + ")"; ctx.fillRect(cx - R * 1.2, gy, R * 2.4, 3 * u);
-            spikes(cx - 8 * 26 * u, 4, lit); spikes(cx + 4.4 * 26 * u, 4, lit); spikes(cx - 3.2 * 26 * u * 3, 3, lit);
-            var g = ctx.createRadialGradient(cx, cyy, 0, cx, cyy, R); g.addColorStop(0, "rgba(255,226,140,.5)"); g.addColorStop(.5, "rgba(255,190,90,.14)"); g.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-            var bob = Math.abs(Math.sin(t * 1.7)) * 5 * u; skin(SK.halo, cx, gy + 6 * u - bob, sh0, t % 4.4 < .12);
-            embers(t, 40, "#ffe08a");
-        }
-        var SCENES = [sceneRuins, sceneSaws, sceneClimb, sceneDark];
-        function drawScene(i, t, z) {
-            ctx.save(); ctx.translate(W * .66, H * .5); ctx.scale(z, z); ctx.translate(-W * .66, -H * .5);
-            SCENES[i](t); ctx.restore();
-        }
-        function size(w, h, d) {
-            W = w; H = h; dpr = d; ctx.canvas.width = W * dpr; ctx.canvas.height = H * dpr;
-            narrow = W < 820; u = Math.max(.45, Math.min(H / 720, W / 900) * (narrow ? 1.25 : 1.15)); gy = Math.round(H * (narrow ? .36 : .8));
-            var cardR = W * .05 + Math.min(560, W * .9); sh0 = narrow ? .24 * H : Math.min(.44 * H, Math.max(120, (W - cardR - 60) * 1.1)); var cw = sh0 * .77; sx0 = narrow ? W * .5 : cardR + 30 + cw / 2 + Math.max(0, W - cardR - 30 - cw) * .4;
-        }
-        function draw() {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            var s = reduce ? 0 : Math.floor(T / D) % N, loc = reduce ? 0 : T - Math.floor(T / D) * D, fade = reduce ? 0 : clamp((loc - (D - 1.2)) / 1.2);
-            if (s !== curScene) { curScene = s; post({ s: s }); }
-            A = 1; ctx.globalAlpha = 1; drawScene(s, T, 1 + .05 * (loc / D));
-            if (fade > 0) { var ns = (s + 1) % N; A = fade; ctx.globalAlpha = fade; drawScene(ns, T, 1 + .05 * ((loc - D) / D)); A = 1; ctx.globalAlpha = 1; }
-        }
-        var raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : function (f) { return setTimeout(function () { f(Date.now()); }, 16); };
-        function frame(t) {
-            if (stopped) return;
-            var dt = Math.min((t - last) / 1000 || 0, .05); last = t;
-            if (W) { T += reduce ? 0 : dt; if (reduce && !T) T = 2; draw(); }
-            raf(frame);
-        }
-        raf(frame);
-        return { size: size, stop: function () { stopped = true; } };
+    /* ---------------- drawing helpers (seeded, so every visit draws the same pictures) ---------------- */
+    function rand() { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; }
+    function r(a, b) { return a + (b - a) * rand(); }
+    function pick(a) { return a[Math.floor(rand() * a.length)]; }
+    function grad(x, y, X, Y) { var g = c.createLinearGradient(x, y, X, Y), cols = [].slice.call(arguments, 4); cols.forEach(function (v, i) { g.addColorStop(i / (cols.length - 1), v); }); return g; }
+    function halo(x, y, R) { var g = c.createRadialGradient(x, y, 0, x, y, R), cols = [].slice.call(arguments, 3); cols.forEach(function (v, i) { g.addColorStop(i / (cols.length - 1), v); }); return g; }
+    function fill(s) { c.fillStyle = s; c.fill(); }
+    function rect(x, y, w, h, s) { c.fillStyle = s; c.fillRect(x, y, w, h); }
+    function oval(x, y, a, b, s, ang) { c.beginPath(); c.ellipse(x, y, a, b, ang || 0, 0, TAU); fill(s); }
+    function glow(x, y, R, col) { rect(x - R, y - R, R * 2, R * 2, halo(x, y, R, col + "aa", col + "36", col + "00")); }
+    function path(s, col, ln, w) { var p = new Path2D(s); if (col) { c.fillStyle = col; c.fill(p); } if (ln) { c.strokeStyle = ln; c.lineWidth = w || 1; c.stroke(p); } return p; }
+    function poly(p, col) { c.beginPath(); p.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); }); c.closePath(); fill(col); }
+    function line(x, y, X, Y, s, w) { c.beginPath(); c.moveTo(x, y); c.lineTo(X, Y); c.strokeStyle = s; c.lineWidth = w || 1; c.stroke(); }
+    function local(x, y, k, ang, fn) { c.save(); c.translate(x, y); c.rotate(ang); c.scale(k, k); fn(); c.restore(); }
+    function specks(x, y, w, h, n, pal, size) { size = size || 2; for (var i = 0; i < n; i++) { var a = r(x, x + w), b = r(y, y + h), z = r(.25, size); poly([[a, b], [a + z * 1.9, b - z * .38], [a + z * .32, b + z * .63]], pick(pal)); } }
+    var MONO = "Consolas,Menlo,'DejaVu Sans Mono','Liberation Mono',monospace", DISP = "Impact,'Arial Narrow','Helvetica Neue Condensed Black','Liberation Sans Narrow','DejaVu Sans Condensed',sans-serif";
+    function logo() {
+        c = $("dbl-brand").getContext("2d"); c.save(); c.translate(14, 47); c.rotate(-.049); c.fillStyle = "#fff2d5"; c.textBaseline = "alphabetic";
+        function title(s, y, h) { c.font = "240px " + DISP; var m = c.measureText(s); c.save(); c.translate(0, y); c.scale(812 / m.width, h / (m.actualBoundingBoxAscent || 180)); c.fillText(s, 0, 0); c.restore(); }
+        title("DON’T EVEN", 155, 154); title("BOTHER", 396, 224); c.globalCompositeOperation = "destination-out"; specks(0, 0, 820, 415, 3300, ["#0009", "#000c", "#0005"], 3.1); c.restore();
+        local(115, 409, 1, .037, function () { poly([[0, 4], [622, 0], [617, 76], [6, 79]], "#ff5145"); specks(5, 2, 603, 70, 192, ["#260b092f"], 2); c.fillStyle = "#130f10"; c.font = "bold 34px " + MONO; c.textAlign = "center"; c.fillText("P U R E   E V I L   E D I T I O N", 311, 51, 570); });
+    }
+    function grain(cv, amount) { var a = c.getImageData(0, 0, cv.width, cv.height), v = a.data; for (var i = 0; i < v.length; i += 4) { var z = (rand() + rand() - 1) * amount; v[i] += z; v[i + 1] += z; v[i + 2] += z; } c.putImageData(a, 0, 0); }
+    function ridge(y, amp, col, light, step) {
+        step = step || 90; var pts = []; for (var x = -90; x < W + 150; x += step) { var h = y + Math.sin(x / 185 + seed % 5) * amp * .36 + r(-amp, amp); pts.push([x, h]); }
+        poly(pts.concat([[W + 150, 1200], [-100, 1200]]), col);
+        for (var i = 1; i < pts.length; i++) { var x0 = pts[i - 1][0], b = pts[i - 1][1], u = pts[i][0], v = pts[i][1]; poly([[x0, b], [u, v], [x0 + r(-60, 80), b + r(60, 210)], [x0 + 13, b + 38]], light); }
+    }
+    function clouds(y, n, col) { for (var i = 0; i < n; i++) { var x = r(-200, 1900), b = r(y - 180, y + 190), w = r(50, 320), h = r(3, 24); poly([[x, b], [x + w * .25, b - h * .45], [x + w * .34, b - h], [x + w * .8, b - h * .2], [x + w, b], [x + w * .4, b + h * .18]], col); } }
+    function sparks(n, col) { for (var i = 0; i < n; i++) { var x = r(0, W), y = r(0, 930), a = r(.5, 3); if (i % 8 === 0) glow(x, y, a * 5, col); oval(x, y, a * .68, a * 1.35, col, -.5); } }
+    function block(x, y, w, h, mid, edge, shade) {
+        var cut = Math.min(12, w * .12, h * .14); poly([[x + cut, y], [x + w - 4, y - 2], [x + w, y + cut], [x + w - 3, y + h - 2], [x + 5, y + h], [x, y + h - cut], [x + 1, y + 4]], mid);
+        poly([[x + 1, y + 5], [x + cut, y], [x + w - 3, y - 2], [x + w - 6, y + cut * .46], [x + w * .34, y + cut * .85], [x + 4, y + cut]], edge);
+        poly([[x + w - 4, y], [x + w, y + cut], [x + w - 3, y + h - 2], [x + w * .72, y + h - 1], [x + w * .86, y + h * .72]], shade);
+        poly([[x + 3, y + h * .63], [x + w * .38, y + h * .88], [x + w * .62, y + h - 2], [x + 4, y + h]], shade);
+        specks(x + 3, y + 3, w - 8, h - 7, Math.floor(w * h / 160), ["#ffffff14", "#00000020", "#00000037"], 3);
+    }
+    function pillar(x, y, k, lit) {
+        local(x, y, k, 0, function () {
+            var pal = lit ? ["#6e4141", "#ffb563", "#492b38"] : ["#362331", "#8e5140", "#231c29"];
+            rect(-51, 12, 103, 850, pal[2]); for (var j = 0; j < 10; j++) block(-50, j * 82 + 28, 100, 81, pal[0], pal[1], pal[2]);
+            block(-75, -5, 150, 28, pal[0], pal[1], pal[2]); block(-62, 24, 124, 19, pal[0], pal[1], pal[2]);
+            for (j = 0; j < 5; j++) line(43 - j * 17, 46, 43 - j * 17, 650, j === 0 ? "#f79a5080" : "#170f223a", j === 0 ? 4 : 5);
+            if (lit) poly([[47, 44], [52, 43], [51, 403], [39, 339]], "#ffac5494");
+        });
+    }
+    function branch(x, y, len, ang, w, depth, pal) {
+        var X = x + Math.cos(ang) * len, Y = y + Math.sin(ang) * len; line(x, y, X, Y, pal[0], w);
+        if (depth > 0) { branch(X, Y, len * r(.56, .84), ang + r(-.86, -.13), w * .65, depth - 1, pal); branch(X, Y, len * r(.55, .78), ang + r(.14, .95), w * .65, depth - 1, pal); }
+        if (depth < 3) for (var i = 0; i < 13; i++) { var a = X + r(-38, 38), b = Y + r(-27, 27), s = r(7, 25); poly([[a - s, b], [a, b - s * .8], [a + s, b - 6], [a + s * .3, b + s * .55]], pick(pal)); }
+    }
+    function cliff(x, y, w, ice) {
+        local(x, y, 1, 0, function () {
+            var edge = ice ? "#b3d5f4" : "#ffb65c", face = ice ? "#354264" : "#473039";
+            poly([[0, 0], [w, -12], [w + 34, 68], [w - 11, 163], [w - 43, 530], [0, 530]], "#171420");
+            for (var j = 0; j < 5; j++) { var a = j % 2 ? -52 : 0; while (a < w - 22) { var z = Math.min(r(83, 198), w - a + r(-15, 13)); block(a, 42 + j * 98, z - 3, 95, pick([face, "#251e2e", "#302638"]), j === 0 ? face : "#514050", "#12131f"); a += z; } }
+            poly([[-40, 1], [w - 45, -32], [w + 20, 7], [w - 1, 41], [-24, 68]], ice ? "#dae8ff" : "#986046");
+            for (var i = 0; i < 120; i++) { var a2 = r(0, w), b = 6 - 24 * a2 / w + r(0, 46); poly([[a2, b], [a2 + r(6, 63), b - 2], [a2 + r(2, 21), b + r(2, 13)]], pick([edge, face, "#fff3d62d", "#24192866"])); }
+            line(w - 42, -30, w + 16, 7, edge, 5); line(w + 16, 7, w - 3, 42, edge, 4);
+        });
+    }
+    function spikes(x, y, n, k) { local(x, y, k, 0, function () { for (var i = 0; i < n; i++) { var a = i * 63, h = r(100, 160); poly([[a, 0], [a + 39, -h], [a + 66, 1]], "#171624"); poly([[a + 39, -h], [a + 45, -20], [a + 8, -3]], "#55404b"); poly([[a + 39, -h], [a + 64, -4], [a + 53, -26]], "#f78b58"); line(a + 39, -h, a + 17, -54, "#ffe4af", 2); } }); }
+    function door(x, y, k, ang) {
+        local(x, y, k, ang || 0, function () {
+            glow(0, -81, 185, "#ffab42"); rect(-61, -184, 122, 186, "#251421"); rect(-55, -176, 110, 176, "#ffc276"); rect(-48, -168, 96, 168, "#49202a"); rect(-42, -163, 84, 163, "#fff2ad");
+            poly([[-41, -162], [21, -145], [21, 5], [-41, 0]], grad(-42, -155, 19, 0, "#cb5235", "#6c1d28")); line(21, -145, 21, 5, "#ffbd57", 3);
+            for (var i = 0; i < 4; i++) line(-37 + i * 14, -156 + i * 4, -37 + i * 14, -2, "#39182766", 2);
+            oval(9, -69, 7, 7, "#301220"); oval(10, -71, 4.5, 4.5, "#ffde7b");
+            rect(-45, -213, 90, 28, "#251521"); c.fillStyle = "#ffedbd"; c.textAlign = "center"; c.font = "22px " + DISP; c.fillText("E X I T", 0, -191);
+            poly([[21, 0], [42, 0], [106, 21], [-15, 18]], "#ffcd6466");
+        });
+    }
+    function hero(x, y, k, ang, pose) {
+        local(x, y, k, ang, function () {
+            var cold = pose === 2, dark = pose === 3, outline = "#211625", rim = cold ? "#e8faff" : dark ? "#caffcc" : "#fff2ac";
+            path("M-60 52 C-188 20 -235 107 -341 65 Q-393 44 -456 57 L-407 99 L-448 133 Q-388 111 -341 136 C-210 199 -177 86 -62 108Z", grad(-265, 45, -254, 155, "#ff6737", "#b50f20", "#400e23"), outline, 6);
+            path("M-390 77 Q-326 69 -291 111 Q-242 139 -199 103 Q-269 168 -333 119Z", "#680d20");
+            path("M-83 29 C-224 37 -247 -104 -377 -83 C-462 -68 -486 -7 -594 -60 L-552 -2 L-590 39 C-469 91 -421 -23 -350 2 C-252 42 -225 123 -91 104 Z", grad(-293, -82, -338, 97, "#ff6a34", "#e72820", "#a90921", "#570e24"), outline, 6);
+            path("M-580 -49 C-479 0 -454 -69 -367 -78 C-289 -87 -243 -17 -209 -10 C-262 -29 -314 -63 -362 -57 C-467 -45 -472 37 -557 -13Z", "#ff6641");
+            path("M-580 36 C-478 68 -432 -21 -343 -16 C-390 -41 -445 -3 -492 12 Q-542 32 -580 36Z", "#7e0a1e");
+            path("M-301 -10 C-238 44 -211 64 -125 67 Q-221 90 -301 -10Z", "#650d20");
+            path("M-589 -57 C-482 -4 -451 -67 -373 -81 Q-314 -90 -257 -43", null, "#ff9b55", 3);
+            [-1, 1].forEach(function (side) {
+                local(side * 76, 180 + (pose === 1 ? side * -38 : 0), 1, side * (pose === 1 ? -.55 : .08), function () {
+                    path("M-43 -44 Q-4 -65 24 -37 L31 -3 Q60 5 54 26 Q49 40 -43 33Z", grad(0, -40, 0, 36, "#211828", "#36212b", "#130f19"), outline, 6);
+                    path("M-36 21 Q2 30 49 19 L48 27 Q-3 34 -36 27Z", cold ? "#92b6db" : "#df8756");
+                });
+            });
+            var body = "M-156 -114 C-154 -179 -125 -210 -61 -213 L65 -215 C124 -214 157 -189 161 -131 L163 102 C163 152 138 176 92 179 L-82 176 C-132 174 -155 148 -157 103 Z";
+            var p = path(body, grad.apply(null, [-160, 78, 154, -63].concat(cold ? ["#586389", "#9fadc9", "#f9f1db", "#fff9e6"] : dark ? ["#34404f", "#557571", "#c5dfaf", "#ffebae"] : ["#754352", "#c58867", "#ffe3ab", "#fff6ce"])), outline, 7);
+            c.save(); c.clip(p);
+            path("M-165 -215 L156 -223 L147 -177 Q29 -211 -52 -174 Q-120 -145 -110 -38 L-99 78 Q-98 143 -42 182 L-176 189Z", "#40233e32");
+            path("M-165 56 Q-49 103 168 46 L182 122 Q-11 178 -170 116Z", "#43182d75");
+            path("M-141 128 Q-36 184 165 126 L152 198 L-155 198Z", "#43273e40");
+            path("M-128 -178 Q-102 -209 -42 -207 L70 -208 Q137 -209 150 -154 Q97 -199 -12 -190Z", rim);
+            path("M134 -179 Q155 -158 157 -83 L157 107 Q147 146 129 149 Q148 120 143 42Z", rim);
+            specks(-160, -215, 330, 403, 4600, ["#fffdd51a", "#6e384212", "#34163409"], 1.9);
+            c.restore();
+            var eyes = pose === 2 ? [-34, 76] : [12, 108];
+            for (var i = 0; i < 2; i++) {
+                var a = eyes[i], b = pose === 2 ? -95 : -69;
+                if (dark) oval(a, b, 27, 34, "#fff7d5");
+                oval(a, b, 14, 26, "#1c1720"); oval(a + 4, b - 11, 3, 5, "#fff8d7");
+                if (!dark) { c.lineCap = "round"; line(a - 23, b - 44 + (i ? 10 : -10), a + 19, b - 44 + (i ? -10 : 10), "#291a20", 9); c.lineCap = "butt"; }
+            }
+            if (dark) oval(71, -13, 7, 11, "#1e1921"); else path(pose === 2 ? "M10 -26 Q26 -37 40 -29" : "M49 -10 Q65 -20 81 -14", null, outline, 6);
+            for (var j = 0; j < 3; j++) line(-39 + j * 11, -29, -45 + j * 11, -17, "#cc654977", 4);
+            path("M-158 15 Q-40 58 161 0 Q179 4 173 36 Q186 57 170 72 Q179 95 158 103 Q20 151 -157 105 Q-184 99 -170 76 Q-184 57 -169 48 Q-178 22 -158 15Z", grad(-153, 76, 166, 26, "#580e26", "#ae0b21", "#ea1b17", "#ff4922", "#ff7944"), outline, 6);
+            path("M-162 24 Q-45 71 160 6 Q29 75 -139 49Z", "#ff5631");
+            path("M-166 58 Q-50 106 165 35 Q-22 120 -152 86Z", "#890e22");
+            path("M-157 99 Q-34 125 165 70 Q43 139 -157 99Z", "#620f23");
+            path("M-153 20 Q-23 59 160 3 L169 10", null, "#ffac56", 4);
+            path("M-153 28 L-197 15 Q-218 52 -186 88 L-145 92 L-126 47Z", "#b31920", outline, 4);
+            poly([[-196, 18], [-149, 29], [-131, 47], [-172, 39]], "#ff4d2b");
+            for (var m = 0; m < 22; m++) { var a3 = -123 + m * 12, b3 = 103 - 0.00068 * Math.pow(a3 + 28, 2); line(a3, b3, a3 + 5, b3 - 1, "#ff997668", 1.6); }
+        });
+    }
+    function ruins() {
+        rect(0, 0, W, H, grad(0, 0, 0, 840, "#634050", "#d45b3e", "#ffb951", "#ffd48a", "#744355"));
+        glow(1488, 258, 585, "#ffbf53"); oval(1491, 256, 112, 112, "#fff4b6"); glow(1491, 256, 192, "#ffdb7c"); clouds(160, 83, "#ffc67650"); clouds(76, 46, "#8e41403b");
+        ridge(431, 139, "#be6550", "#e88a57"); ridge(488, 117, "#914450", "#ad5046"); ridge(587, 96, "#633244", "#844044");
+        var i, a, y, w, x;
+        for (i = 0; i < 28; i++) { a = r(350, 1920); y = r(330, 565); w = r(18, 66); rect(a, y, w, 390, "#753848"); rect(a - 5, y - 12, w + 10, 15, "#853b42"); rect(a + w - 4, y, 4, 200, "#db7246"); }
+        for (i = 0; i < 6; i++) { x = 1140 + 134 * i; rect(x, 509, 36, 240, "#542835"); path("M" + x + " 590 q65 -151 145 0 v-106 h-145Z", "#542835"); line(x, 484, x + 142, 484, "#ed8846", 4); }
+        glow(1462, 463, 360, "#ff9c42");
+        pillar(255, -50, 2.5); pillar(641, 56, 1.55, true); pillar(840, 291, .64, true); pillar(1908, -32, 1.76, true); pillar(1822, 281, .59, true);
+        path("M0 0H931L857 56L685 82L489 236L0 412Z", "#271c2a");
+        branch(32, 33, 237, .03, 64, 5, ["#241922", "#402124", "#7d3721", "#b54a1b", "#de6023"]);
+        branch(1944, 12, 144, 2.85, 38, 4, ["#3b1820", "#772719", "#b94412", "#ef6c17"]);
+        for (var j = 0; j < 35; j++) { x = r(44, 771); line(x, 0, x, r(55, 236), "#271924", r(1, 6)); }
+        cliff(1521, 574, 485); door(1663, 558, .94, -.04); spikes(1293, 814, 6, .84);
+        cliff(-40, 741, 1333); oval(1097, 739, 184, 25, "#1b101bb0"); hero(1103, 527, .96, -.087, 0);
+        for (i = 0; i < 28; i++) { a = r(1270, 1900); var b = r(40, 349); if (a > 1460 && a < 1580) continue; path("M" + a + " " + b + "q8 -3 13 5 q2 -8 14 -9 q-9 6 -13 15Z", "#57212e9c"); }
+        sparks(121, "#ffb753");
+    }
+    function chain(x, y, n, k, ang) { local(x, y, k, ang, function () { for (var j = 0; j < n; j++) { c.beginPath(); c.ellipse(0, j * 26, j % 2 ? 4 : 10, 20, 0, 0, TAU); c.strokeStyle = "#17131f"; c.lineWidth = 7; c.stroke(); line(8, j * 26 - 12, 8, j * 26 + 7, "#ce543d", 1.5); } }); }
+    function saw(x, y, R, ang) {
+        local(x, y, R / 150, ang, function () {
+            var p = []; for (var i = 0; i < 27; i++) { var a = i * TAU / 27; p.push([Math.cos(a) * 116, Math.sin(a) * 116], [Math.cos(a + .21) * 151, Math.sin(a + .21) * 151], [Math.cos(a + .16) * 121, Math.sin(a + .16) * 121]); }
+            poly(p, grad(-105, -109, 117, 108, "#ffe3aa", "#ee6040", "#433143", "#ff6233")); c.strokeStyle = "#1b1121"; c.lineWidth = 3; c.stroke();
+            oval(0, 0, 113, 113, "#261828"); oval(0, 0, 105, 105, grad(-90, -100, 90, 110, "#b6453c", "#452639", "#1e1729"));
+            for (i = 0; i < 8; i++) local(0, 0, 1, i * TAU / 8, function () { path("M-15 -87 Q12 -98 27 -86 L12 -44 L-5 -44Z", "#170f1c", "#c94c35", 1.6); oval(0, -98, 3, 3, "#ed834e"); });
+            oval(0, 0, 35, 35, "#17111e"); oval(0, 0, 24, 24, "#b5422c"); oval(0, 0, 15, 15, "#261428"); line(-8, 0, 8, 0, "#ffad61", 3);
+        });
+    }
+    function mill() {
+        rect(0, 0, W, H, grad(0, 0, 0, 940, "#23152e", "#7a2037", "#ec4829", "#ffab42", "#54142c"));
+        var i, a, b, w, j;
+        for (i = 0; i < 31; i++) { a = r(0, W); b = r(128, 600); w = r(42, 146); rect(a, b, w, 830, "#612037"); rect(a - 6, b, w + 12, 12, "#391c30"); for (j = 0; j < 5; j++) rect(a + 9, b + 36 + j * 45, w * .44, 6, "#ec5733"); }
+        [300, 560].forEach(function (y) { rect(0, y, W, 17, "#36182d"); for (var q = 0; q < W; q += 68) { line(q, y, q + 34, y - 60, "#3c182e", 6); line(q + 34, y - 60, q + 68, y, "#3c182e", 6); } rect(0, y - 63, W, 6, "#39172d"); });
+        glow(1392, 469, 494, "#ff6a22");
+        [92, 451, 729, 1840].forEach(function (x) { rect(x, 0, 93, 980, "#221627"); rect(x + 84, 0, 6, 920, "#bb3b27"); for (var y = 0; y < 800; y += 110) block(x - 14, y, 124, 24, "#301d2b", "#85352d", "#1a1320"); });
+        for (i = 0; i < 6; i++) line(-50, i * 22, 1950, 148 + i * 22, "#190f1e", 13);
+        chain(868, -44, 12, .9, .06); saw(848, 238, 111, .23); chain(1675, -13, 14, 1.15, .1); saw(1636, 377, 258, .08); saw(1418, 830, 178, .3);
+        cliff(-20, 786, 965); cliff(1653, 691, 421); spikes(875, 896, 12, 1.13); hero(1143, 413, .91, .24, 1);
+        for (i = 0; i < 245; i++) { var x = r(0, W), y2 = r(130, 895); line(x, y2, x + r(2, 13), y2 - r(3, 31), pick(["#ff9528", "#ffe395", "#e74522"]), r(.5, 2.6)); }
+        sparks(125, "#ff9f35");
+    }
+    function tower() {
+        rect(0, 0, W, H, grad(0, 0, 0, 1000, "#131933", "#3d4c87", "#b895b4", "#f6ac90", "#43416a"));
+        var i, j, x, y;
+        for (i = 0; i < 200; i++) oval(r(0, W), r(0, 450), 1, 1.3, "#e1e6ff");
+        glow(889, 190, 330, "#92b6ff"); oval(890, 190, 92, 92, "#f2ecff"); clouds(425, 64, "#c7bde62e");
+        ridge(459, 230, "#68699a", "#c8c4dd", 148); ridge(604, 227, "#424a78", "#8591bd", 143); ridge(768, 190, "#2c3157", "#464f81", 104);
+        for (i = 0; i < 10; i++) { x = r(0, 1900); y = r(450, 780); rect(x, y, 69, 550, "#454668"); rect(x - 9, y, 88, 8, "#a4b1ce"); }
+        poly([[1578, 155], [1782, 155], [1938, 1080], [1439, 1080]], "#191b35");
+        for (j = 0; j < 18; j++) { var w = 200 + j * 14, x2 = 1680 - w / 2, y2 = 154 + j * 54; for (i = 0; i < 4; i++) block(x2 + i * w / 4, y2, w / 4 - 1, 52, pick(["#333357", "#272a4b", "#393a61"]), "#646b92", "#1b203a"); if (j % 3 === 1) { rect(1677, y2 + 8, 15, 36, "#eeb785"); glow(1684, y2 + 25, 45, "#ff8c49"); } }
+        for (j = 0; j < 6; j++) { var x3 = 1518 + (j % 2 ? 182 : 0) - j * 8, y3 = 161 + j * 114; block(x3, y3, 218, 34, "#45496b", "#d8eeff", "#23253c"); for (i = 0; i < 14; i++) { var a = x3 + r(4, 205); poly([[a, y3 + 3], [a + 8, y3 + 4], [a + 1, y3 + r(10, 41)]], "#a2c4e4"); } }
+        door(1660, 157, .52); cliff(-40, 753, 1370, true); oval(1135, 746, 167, 19, "#2823399c"); hero(1135, 555, .86, .09, 2);
+        for (i = 0; i < 440; i++) { var a2 = r(0, W), b2 = r(0, 960), k = r(.7, 3.4); oval(a2, b2, k, k * .5, "#eff5ffb7", -.48); }
+    }
+    function dark() {
+        rect(0, 0, W, H, grad(0, 0, 0, 900, "#09121d", "#173238", "#135043", "#131621"));
+        glow(1457, 375, 570, "#62aa79"); ridge(505, 150, "#143331", "#265347");
+        var a, i, w;
+        for (a = 30; a < W; a += r(46, 110)) { w = r(19, 86); poly([[a, 920], [a + w * .2, 360], [a - 59, 0], [a + w, 0], [a + w * .8, 364], [a + w * 1.7, 916]], "#0b2227"); line(a + w * .8, 364, a + w, 0, "#337059", 2); }
+        [112, 450, 783, 1900].forEach(function (q) { line(q, 0, q - 90, 900, "#0a131a", 100); branch(q, 190, 197, q > 1500 ? 3.5 : -.5, 42, 5, ["#09151a", "#0c201f", "#17382c", "#285333"]); });
+        for (i = 0; i < 60; i++) { var x = r(0, W); line(x, 0, x - 25, r(51, 306), "#091b1a", r(2, 6)); }
+        cliff(1514, 624, 470); door(1661, 608, .84); glow(1647, 517, 290, "#ffb247");
+        cliff(-20, 756, 1345); spikes(1300, 816, 6, .86); rect(0, 0, W, H, "#04101979");
+        glow(1155, 478, 373, "#97be6d"); oval(1110, 742, 165, 24, "#070e15"); hero(1126, 549, .88, -.14, 3);
+        for (i = 0; i < 67; i++) { var x2 = r(300, 1900), y = r(50, 740), z = r(1, 3); glow(x2, y, z * 7, "#f2ed67"); oval(x2, y, z, z, "#fff9a2"); }
     }
 
-    (function () {
-        var $ = function (i) { return document.getElementById(i); };
-        var ov = $("dbl"), cv = $("dbl-cv"), fill = $("dbl-fill"), blank = $("dbl-blank"), pctEl = $("dbl-pct"), statusEl = $("dbl-status"), locEl = $("dbl-loc"),
-            card = $("dbl-card"), go = $("dbl-go"), hint = $("dbl-hint"), infobox = $("infobox");
-        var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
-        var p = 0, target = 0, ready = false, revealed = false, starting = false, finished = false, t0 = Date.now(), MIN_MS = reduce ? 0 : 5000, archiveDone = false;
-        // Hold the game back: its start-up code waits while MM.UME is false, so the credits and sound
-        // only begin after the player presses PLAY (even if the browser would have allowed autoplay).
-        var unlocked = false;
-        (function hold() { var iv = setInterval(function () { if (!window.MM) return; clearInterval(iv);
-            try { Object.defineProperty(window.MM, "UME", { configurable: true, get: function () { return unlocked; }, set: function () {} }); } catch (e) {} }, 20); })();
+    /* ---------------- words (replaceable data). The caption names the artwork only, never what is downloading. ---------------- */
+    var SCENES = [
+        ["The Ruins", "The first jump is free.", "Every trap works the same way on every attempt. You can learn exactly where it is.", "I look forward to watching you forget.", "Moving the exit a little farther away…", "Act I  /  The Warm-Up", ruins],
+        ["The Gauntlet", "The bot got through this.", "It cleared every campaign level on both difficulties. You can race its ghost.", "It has asked me to stop waiting for you.", "Counting the teeth on the saws…", "Act II  /  The Gauntlet", mill],
+        ["The Climb", "Falling is perfectly safe.", "The tower is over 200 tiles tall. A long fall can put you right back at the bottom.", "Think of it as a very fast way down.", "Checking every floor on the way down…", "Act III  /  The Climb", tower],
+        ["Lights Out", "You’ve been here before.", "The narrator remembers where you died. On Normal, repeated deaths in one spot can reveal a trick.", "I left the lights off for you.", "Memorising your favourite place to die…", "Level 05  /  Lights Out", dark]
+    ];
+    var art = $("dbl-art"), cache = [], which = -1;
+    function scene(i) {
+        if (cache[i]) return cache[i];
+        var cv = d.createElement("canvas"); cv.width = Math.round(W * Q); cv.height = Math.round(H * Q);
+        c = cv.getContext("2d", { alpha: false }); c.scale(Q, Q); seed = 405 + i * 882; SCENES[i][6](); grain(cv, 17);
+        art.appendChild(cv); cache[i] = cv; return cv;
+    }
+    var h1 = $("dbl-h"), bodyEl = $("dbl-body"), hintEl = $("dbl-hint"), joke = $("dbl-joke"), actions = $("dbl-actions"), track = $("dbl-track"),
+        trackFill = $("dbl-fill"), pctEl = $("dbl-pct"), stage = $("dbl-stage");
+    var mode = "load", sceneCaption = "", cap = $("dbl-cap");
+    function tip(a, b, e) { h1.textContent = a; bodyEl.textContent = b; hintEl.textContent = e; }
+    function focusAction(button) {
+        var active = d.activeElement;
+        if (active && active !== d.body && !ov.contains(active)) return;
+        if (window.parent !== window && !d.hasFocus()) {
+            var outer = window.parent.document;
+            if (outer.activeElement !== outer.body) return;
+        }
+        button.focus();
+    }
+    // the live region holds only the factual stage, so it is announced once per stage and never when the picture changes
+    function setStage(s) { if (stage.textContent !== s) stage.textContent = s; }
+    function setCap() { cap.textContent = sceneCaption && (mode === "load" || mode === "prep") ? "Artwork: " + sceneCaption : ""; }
+    function showScene(i) {
+        i = (i + SCENES.length) % SCENES.length; if (i === which) return;
+        var cv = scene(i), old = which < 0 ? null : cache[which];
+        art.appendChild(cv);
+        cv.style.transition = old && !quiet ? "" : "none";
+        cv.style.opacity = 0;
+        void cv.offsetWidth;
+        cv.style.opacity = 1; which = i; sceneCaption = SCENES[i][5]; setCap();
+        if (old) setTimeout(function () { old.style.transition = "none"; old.style.opacity = 0; }, quiet ? 0 : 650);
+        if (mode === "load" || mode === "prep") { tip(SCENES[i][1], SCENES[i][2], SCENES[i][3]); joke.textContent = SCENES[i][4]; }
+    }
 
-        /* what each scene says: heading, text, small print, location label */
-        var SC = [
-            ["Big spikes, small download", "The first load takes a moment while the whole game downloads once. Music and sound included.", "Next time it opens much faster.", "Loading Act I · The Ruins"],
-            ["Hope you memorised Act I", "Act II is eight long, fast runs. Saws, springs and rhythm.", "Tip: R restarts from the last checkpoint instantly.", "Loading Act II · The Gauntlet"],
-            ["Every step up is a step you can lose", "Act III is one giant vertical tower, and the narrator is watching.", "It remembers where you keep dying.", "Loading Act III · The Climb"],
-            ["Who turned off the lights?", "Level 5 is exactly what it sounds like.", "Headphones recommended. Patience required.", "Loading Level 5 · Lights Out"]];
-        var curS = -1;
-        function showScene(i) {
-            if (i === curS || finished) return; curS = i; card.classList.add("swap");
-            setTimeout(function () { var c = SC[i]; card.querySelector("b").textContent = c[0]; card.querySelector("p").textContent = c[1]; card.querySelector("small").textContent = c[2]; locEl.textContent = c[3]; card.classList.remove("swap"); }, 380);
-        }
-        card.querySelector("b").textContent = SC[0][0]; card.querySelector("p").textContent = SC[0][1]; card.querySelector("small").textContent = SC[0][2]; locEl.textContent = SC[0][3]; curS = 0;
+    /* ---------------- rail: a number is a real fraction; null means "no count exists" ---------------- */
+    function rail(v) {
+        var known = v !== null && v !== undefined;
+        track.className = known ? "" : "unk";
+        if (known) { v = Math.max(0, Math.min(100, v)); track.style.setProperty("--v", v + "%"); track.setAttribute("aria-valuenow", Math.floor(v)); pctEl.textContent = Math.floor(v) + "%"; }
+        else { track.removeAttribute("aria-valuenow"); pctEl.textContent = ""; }
+    }
+    function button(label, cls, fn) { var b = d.createElement("button"); b.type = "button"; b.textContent = label; if (cls) b.className = cls; b.addEventListener("click", fn); actions.appendChild(b); return b; }
+    function setMode(m) { mode = m; actions.textContent = ""; setCap(); }
 
-        // ---------- canvas scenes (worker if possible, else main thread) ----------
-        var worker = null, scene = null, de = document.documentElement, lastDims = "";
-        function dims() { return [innerWidth || de.clientWidth || 1280, innerHeight || de.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2)]; }
-        try {
-            if (typeof OffscreenCanvas !== "undefined" && cv.transferControlToOffscreen && window.Worker) {
-                var src = "var mk=" + dblMakeScene.toString() + ";var sc,rd=" + !!reduce + ";onmessage=function(e){var m=e.data;" +
-                    "if(m.cv){sc=mk(m.cv.getContext('2d'),function(x){postMessage(x)},rd);sc.size(m.s[0],m.s[1],m.s[2]);}else if(m.s&&sc)sc.size(m.s[0],m.s[1],m.s[2]);};";
-                worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
-                var off = cv.transferControlToOffscreen();
-                worker.postMessage({ cv: off, s: dims() }, [off]);
-                worker.onmessage = function (e) { if (e.data && e.data.s != null) showScene(e.data.s); };
-            }
-        } catch (err) { worker = null; }
-        if (!worker) { scene = dblMakeScene(cv.getContext("2d"), function (x) { if (x && x.s != null) showScene(x.s); }, reduce); var d0 = dims(); scene.size(d0[0], d0[1], d0[2]); }
-        // resize events can be missed (background tab, hidden pane), so re-check the size now and then
-        setInterval(function () { var d = dims(), s = d.join(); if (s === lastDims) return; lastDims = s; if (worker) worker.postMessage({ s: d }); else if (scene) scene.size(d[0], d[1], d[2]); }, 500);
+    /* ---------------- the real stages ---------------- */
+    var finished = false, starting = false, ready = false, failed = false;
+    var archiveController = new AbortController();
+    window.__debArchiveData = "";
+    window.__debLaunchRequested = false;
+    window.__debLoadFailed = false;
+    var watchdog, rot;
 
-        // ---------- progress: the game archive is a real download ----------
-        function raise(t) { target = Math.max(target, Math.min(t, 100)); }
-        var ARCHIVE_SHARE = 35;
-        fetch("deb-v27.tar.gz").then(function (r) {
-            var total = +r.headers.get("content-length") || 0, got = 0;
-            if (!r.body || !r.body.getReader) return r.arrayBuffer();
-            var rd = r.body.getReader();
-            return (function pump() { return rd.read().then(function (c) { if (c.done) return; got += c.value.length; if (total) raise(got / total * ARCHIVE_SHARE); return pump(); }); })();
-        }).catch(function () {}).then(function () { archiveDone = true; raise(ARCHIVE_SHARE); });
-        // the engine comes from a CDN without byte counts, so ease towards 92% while it boots
-        setInterval(function () { if (archiveDone && !ready && target < 92) raise(target + (92 - target) * 0.035); }, 250);
-        function paint() {
-            p += (target - p) * .2; if (target - p < .25) p = target;
-            fill.style.transform = "scaleX(" + p / 100 + ")"; blank.style.left = p + "%"; pctEl.textContent = Math.round(p);
-            if (ready && !revealed && p >= 99.5) reveal();   // PLAY only appears once the bar really is at 100%
-        }
-        function reveal() {
-            revealed = true; statusEl.textContent = "All set. Allegedly. Ready, unfortunately.";
-            go.style.display = "inline-block"; hint.style.display = "block"; go.focus();
-        }
-        var pt = setInterval(paint, 60);
+    function waitFor(phase, milliseconds) {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(function () { fail(phase, "The game stopped responding."); }, milliseconds);
+    }
 
-        // ---------- status lines in the game's own words ----------
-        var bands = [
-            ["Unpacking 19 levels of regret", "Counting the spikes. Twice", "Teaching the saws to wait their turn", "Hiding the invisible spikes", "Oiling the falling platforms", "Waiting for the arrow trap to pick a direction"],
-            ["Waiting for the trampoline to stop bouncing", "Asking the fan to blow the other way", "Convincing the rock head to stay up", "Warming up the fire. Gently", "Making the ice extra slippery", "Waiting for the spiked ball to finish its swing"],
-            ["Writing the narrator's insults", "Calibrating the Spite meter", "Polishing 14 skins nobody asked for", "Rehearsing the narrator's sigh", "Loading Brutal mode. Why", "Waiting for the bot to finish the level first"],
-            ["Sharpening the last spike", "Spawning your first mistake", "Dusting off the death counter", "Almost. Probably", "Resetting your hope to zero", "Placing one spike exactly where you'll land"]];
-        var lastBand = -1, order = [], oi = 0;
-        function nextStatus() {
-            if (revealed || starting || finished) return;
-            var b = target < 35 ? 0 : target < 62 ? 1 : target < 85 ? 2 : 3;
-            if (b !== lastBand || oi >= order.length) { lastBand = b; order = bands[b].slice().sort(function () { return Math.random() - .5; }); oi = 0; }
-            statusEl.textContent = order[oi++] + "…";
-        }
-        nextStatus(); setInterval(nextStatus, 2400);
+    function prep() {
+        if (ready || failed || finished) return;
+        setMode("prep"); rail(null); setStage("Preparing the game");
+    }
+    function fail(phase, cause) {
+        if (failed || finished) return;
+        failed = window.__debLoadFailed = true;
+        clearTimeout(watchdog);
+        clearInterval(rot);
+        archiveController.abort();
+        setMode("error"); track.className = "hide"; pctEl.textContent = ""; track.removeAttribute("aria-valuenow"); joke.textContent = "";
+        tip("The game couldn’t load.", cause + " Check your connection, then try again.", "Your saved progress is not affected.");
+        setStage(phase);
+        var rb = button("Retry", "pri", function () { window.__leaving = true; location.reload(); });   /* deliberate: no "leave this page?" */
+        var back = d.createElement("a"); back.href = "../"; back.target = "_top"; back.textContent = "Back to site"; actions.appendChild(back);
+        back.addEventListener("click", function () { window.__leaving = true; });
+        focusAction(rb);
+    }
+    window.__dblFail = function (what) {
+        if (what === "engine") fail("Game engine unavailable", "The game engine could not be reached.");
+        else fail(starting ? "Game could not start" : "Game could not be prepared", "The game encountered a startup error.");
+    };
 
-        // ---------- hand-over to the game ----------
-        function finish() {
-            if (finished) return;
-            finished = true; target = p = 100; clearInterval(pt);
-            ov.classList.add("done"); removeEventListener("keydown", key);
-            setTimeout(function () { if (worker) worker.terminate(); if (scene) scene.stop(); ov.remove(); }, 1000);
+    function reveal() {
+        if (ready || failed || finished) return;
+        clearTimeout(watchdog);
+        ready = true; setMode("ready"); rail(100); track.className = ""; joke.textContent = "";
+        tip("The door is right there.", coarse ? "Use the left pad to move and hold Jump on the right. Reach the exit." :
+            "Reach the exit. Find your current movement and jump keys in Settings → Accessibility.", "You can trust the controls.");
+        setStage("Ready to play");
+        var go = button("Play", "pri", start); if (!coarse) { var o = d.createElement("span"); o.textContent = "or press Enter"; actions.appendChild(o); }
+        focusAction(go);
+    }
+    function start() {
+        if (!ready || starting || finished || failed) return;
+        starting = true;
+        if (window.MM) window.MM.UME = true;
+        window.__debLaunchRequested = true;
+        setMode("starting"); rail(null); joke.textContent = ""; setStage("Starting the game");
+        waitFor("Game could not start", 30000);
+    }
+    function finish() {
+        if (!starting || finished || failed) return;
+        finished = true;
+        clearTimeout(watchdog);
+        clearInterval(rot);
+        ov.remove();
+        removeEventListener("keydown", key);
+        var cv = $("canvas");
+        if (cv) { cv.tabIndex = 0; cv.focus(); }
+        if (window.parent !== window) window.parent.postMessage({ deb: "first-frame" }, location.origin);
+    }
+    window.__debReady = reveal;
+    window.__debFirstFrame = function () { requestAnimationFrame(finish); };
+    function key(e) { if (e.isTrusted && mode === "ready" && (e.key === "Enter" || e.key === " ") && !(e.target && e.target.tagName === "A")) { e.preventDefault(); start(); } }
+    addEventListener("keydown", key);
+
+    // the game archive is a real, measurable download
+    function fetchArchive() {
+      waitFor("Download interrupted", 90000);
+      fetch("deb-v30.tar.gz", { signal: archiveController.signal }).then(async function (resp) {
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        var encoding = resp.headers.get("content-encoding");
+        var total = (!encoding || encoding === "identity") ? Number(resp.headers.get("content-length")) : 0;
+        if (!resp.body || !resp.body.getReader) return resp.blob();
+        var rd = resp.body.getReader(), chunks = [], got = 0;
+        rail(total > 0 ? 0 : null);
+        for (;;) {
+            var next = await rd.read();
+            if (next.done) break;
+            chunks.push(next.value);
+            got += next.value.byteLength;
+            waitFor("Download interrupted", 90000);
+            if (total > 0) rail(got / total * 100);
         }
-        function check() {
-            if (finished || ready) return;
-            var t = infobox.innerText || "";
-            if ((infobox.style.display === "none" || /click\/touch/i.test(t)) && Date.now() - t0 > MIN_MS) {
-                ready = true; raise(100); paint();
-            }
-        }
-        new MutationObserver(check).observe(infobox, { attributes: true, childList: true, characterData: true, subtree: true });
-        setInterval(check, 500);
-        function key(e) { if (revealed && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go.click(); } }
-        addEventListener("keydown", key);
-        // the click on PLAY is the user gesture the browser needs before it allows sound
-        go.addEventListener("click", function () {
-            if (!revealed || starting) return;
-            starting = true; unlocked = true; try { if (window.MM) window.MM.UME = true; } catch (e) {}
-            go.style.display = "none"; hint.style.display = "none"; statusEl.textContent = "Starting the game…";
-            // keep the loading screen up until the game has actually started drawing, then fade it out
-            var n = 0, iv = setInterval(function () { n++; var c = $("canvas");
-                if ((c && c.width > 100 && infobox.style.display === "none") || n > 200) { clearInterval(iv); setTimeout(finish, 500) } }, 100);
-            var cv2 = $("canvas"); if (cv2 && cv2.focus) cv2.focus();
-        });
+        return new Blob(chunks);
+      }).then(function (blob) {
+        if (failed) return;
+        prep();
+        waitFor("Game could not be prepared", 90000);
+        var reader = new FileReader();
+        reader.onload = function () { if (!failed) window.__debArchiveData = reader.result.split(",", 2)[1]; };
+        reader.onerror = function () { window.__dblFail("startup"); };
+        reader.readAsDataURL(blob);
+      }).catch(function () {
+        fail("Download interrupted", navigator.onLine === false ? "You appear to be offline." : "The game download didn't finish.");
+      });
+    }
+
+    /* ---------------- scenes: the first one now, the rest while idle; one tip per ~9 s ---------------- */
+    function idle(fn) { if (window.requestIdleCallback) requestIdleCallback(fn, { timeout: 3000 }); else setTimeout(fn, 400); }
+    function setQuiet(q) { quiet = q; ov.classList.toggle("still", q); }
+    setQuiet(quiet);
+    if (reducedQ.addEventListener) reducedQ.addEventListener("change", function (e) { setQuiet(e.matches); });
+    setMode("load"); rail(null); logo();
+    showScene(0); setStage("Downloading game");
+    var nextPrep = 1;
+    function warm() { if (finished || quiet || nextPrep >= SCENES.length) return; var i = nextPrep++; idle(function () { if (!finished) { scene(i); setTimeout(warm, 600); } }); }
+    if (!quiet) setTimeout(warm, 1800);
+    rot = setInterval(function () { if (!quiet && !reducedQ.matches && !d.hidden && (mode === "load" || mode === "prep")) showScene(which + 1); }, 9000);
+    if (window.__dblEngineFailed) window.__dblFail("engine");
+    else fetchArchive();
     })();
     </script>
 
