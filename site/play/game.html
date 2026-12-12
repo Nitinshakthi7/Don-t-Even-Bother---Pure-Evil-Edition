@@ -910,7 +910,7 @@ frameborder="1"
     // the game archive is a real, measurable download
     function fetchArchive() {
       waitFor("Download interrupted", 90000);
-      fetch("deb-v30.tar.gz", { signal: archiveController.signal }).then(async function (resp) {
+      fetch("deb-v31.tar.gz", { signal: archiveController.signal }).then(async function (resp) {
         if (!resp.ok) throw new Error("HTTP " + resp.status);
         var encoding = resp.headers.get("content-encoding");
         var total = (!encoding || encoding === "identity") ? Number(resp.headers.get("content-length")) : 0;
