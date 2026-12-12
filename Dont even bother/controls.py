@@ -26,6 +26,8 @@ PAD_BUTTONS = {
     "pause": (7,),
     "restart": (3, 6),
     "dash": (2,),
+    "previous_tab": (4,),
+    "next_tab": (5,),
 }
 
 AXIS_DEADZONE = 0.45
@@ -99,8 +101,10 @@ class Controls:
         self.released.clear()
         # Turn stick/d-pad directions into "pressed" edges for menus
         dirs = self._pad_directions()
-        for d in dirs - self._pad_dirs_prev:
-            self.pressed.add(d)
+        new_directions = dirs - self._pad_dirs_prev
+        if new_directions:
+            self.last_device = "gamepad"
+            self.pressed.update(new_directions)
         self._pad_dirs_prev = dirs
 
     def process_event(self, event):

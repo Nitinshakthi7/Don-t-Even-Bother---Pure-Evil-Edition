@@ -14,6 +14,9 @@ from dataclasses import dataclass
 
 import pygame
 
+from world_art import EDGE, SNOW, polygon
+from utils import lerp_colour
+
 from settings import PLAYER_BODY, PLAYER_OUTLINE, PLAYER_SCARF, INK, PLAYER_W, PLAYER_H
 
 
@@ -93,83 +96,74 @@ CRESTS = (None, "cap", "halo", "tophat", "horns", "bobble", "crown", "flame", "s
 # One function draws a character everywhere: in the level, on the menus, in the
 # achievement popups. If it lived in two places they would drift apart.
 def draw_body(surface, skin, rect, look=(0, 0), blink=False):
-    """Draw `skin` filling `rect`. Everything scales off the rect's height."""
-    s = rect.h / PLAYER_H                    # 1.0 in game, larger on menus
-    radius = max(0, int(skin.radius * s))
-    pygame.draw.rect(surface, skin.outline, rect.inflate(int(4 * s), int(4 * s)),
-                     border_radius=radius + max(1, int(s)))
+    """Fill the player envelope with the same cut paper silhouette at every scale."""
+    s = rect.h / PLAYER_H
+    line = max(1, round(2 * s))
+    radius = int(skin.radius * s)
     pygame.draw.rect(surface, skin.body, rect, border_radius=radius)
-    sole_h = max(2, int(7 * s))
-    pygame.draw.rect(surface, skin.sole, (rect.x, rect.bottom - sole_h, rect.w, sole_h),
-                     border_bottom_left_radius=radius, border_bottom_right_radius=radius)
+    x, y, w, h = rect
+    shade = lerp_colour(skin.sole, EDGE, .20)
+    polygon(surface, shade,
+            [(x+line,y+h*.27),(x+w*.18,y+h*.30),(x+w*.22,y+h*.75),(x+w*.45,y+h*.87),
+             (x+w*.86,y+h*.78),(x+w*.82,y+h*.91),(x+w*.66,y+h-line),(x+w*.32,y+h-line),
+             (x+w*.16,y+h*.88),(x+line,y+h*.67)], None)
+    outline = SNOW if skin.id == "void" else skin.outline
+    pygame.draw.rect(surface, outline, rect, line, border_radius=radius)
     if skin.belt:
-        pygame.draw.rect(surface, skin.scarf,
-                         (rect.x, rect.y + int(rect.h * 0.5), rect.w, max(2, int(5 * s))))
+        pts = [(x+w*.11,y+h*.60),(x+w*.88,y+h*.53),(x+w*.88,y+h*.71),(x+w*.12,y+h*.79)]
+        polygon(surface, skin.scarf, pts, skin.outline, max(1, int(s)))
+        pygame.draw.line(surface, lerp_colour(skin.scarf, SNOW, .42),
+                         (x+w*.2,y+h*.64), (x+w*.78,y+h*.58), max(1,int(s)))
+    gleam = lerp_colour(skin.body, SNOW, .54)
+    pygame.draw.line(surface, gleam, (x+w*.25,y+h*.14), (x+w*.53,y+h*.12), max(1,int(s)))
     _draw_crest(surface, skin, rect, s)
     _draw_eyes(surface, skin, rect, s, look, blink)
 
 
 def _draw_crest(surface, skin, rect, s):
-    """Whatever sits on its head. Decoration only - the hitbox is the body."""
-    crest, top, cx = skin.crest, rect.top, rect.centerx
-    colour = skin.crest_colour or skin.scarf
-    if crest is None:
+    crest = skin.crest
+    if not crest:
         return
-    if crest == "cap":
-        brim = pygame.Rect(0, 0, int(rect.w * 1.25), max(2, int(4 * s)))
-        brim.midbottom = (cx, top + int(2 * s))
-        pygame.draw.rect(surface, colour, brim, border_radius=max(1, int(2 * s)))
-        pygame.draw.rect(surface, colour, (rect.x + int(3 * s), top - int(4 * s),
-                                           rect.w - int(6 * s), int(5 * s)))
-    elif crest == "tophat":
-        pygame.draw.rect(surface, colour, (rect.x - int(2 * s), top - int(2 * s),
-                                           rect.w + int(4 * s), max(2, int(3 * s))))
-        pygame.draw.rect(surface, colour, (rect.x + int(4 * s), top - int(11 * s),
-                                           rect.w - int(8 * s), int(10 * s)))
+    x, y, w, h = rect
+    colour = skin.crest_colour or skin.scarf
+    line = max(1, int(s))
+    def at(u, v):
+        return x + w*u, y + h*v
+    tips = {
+        "horns": ((.13,.20),(.22,.03),(.34,.20),(.34,.25),(.13,.25)),
+        "crown": ((.20,.24),(.18,.06),(.33,.14),(.50,.025),(.67,.14),(.82,.06),(.80,.24)),
+        "flame": ((.29,.25),(.40,.07),(.49,.16),(.67,.025),(.75,.25)),
+        "shard": ((.36,.23),(.52,.025),(.67,.23)),
+    }
+    if crest in tips:
+        polygon(surface, colour, [at(*p) for p in tips[crest]], skin.outline, line)
+        if crest == "horns":
+            polygon(surface, colour, [at(1-u,v) for u,v in tips[crest]], skin.outline, line)
     elif crest == "halo":
-        ring = pygame.Rect(0, 0, int(rect.w * 0.8), max(4, int(6 * s)))
-        ring.midbottom = (cx, top - int(3 * s))
-        pygame.draw.ellipse(surface, colour, ring, max(1, int(2 * s)))
-    elif crest == "horns":
-        for side in (-1, 1):
-            base = cx + side * int(rect.w * 0.34)
-            pygame.draw.polygon(surface, colour, [
-                (base - int(3 * s), top + int(1 * s)),
-                (base + side * int(4 * s), top - int(9 * s)),
-                (base + int(3 * s), top + int(1 * s))])
-    elif crest == "bobble":
-        pygame.draw.rect(surface, colour, (rect.x + int(2 * s), top - int(4 * s),
-                                           rect.w - int(4 * s), int(5 * s)),
-                         border_radius=max(1, int(2 * s)))
-        pygame.draw.circle(surface, skin.sole, (cx, top - int(8 * s)), max(2, int(4 * s)))
-    elif crest == "crown":
-        pts = []
-        for i in range(5):
-            x = rect.x + int(rect.w * i / 4)
-            pts.append((x, top - (int(9 * s) if i % 2 == 0 else int(2 * s))))
-        pygame.draw.polygon(surface, colour, [(rect.x, top + int(2 * s))] + pts +
-                            [(rect.right, top + int(2 * s))])
-    elif crest == "flame":
-        pygame.draw.polygon(surface, colour, [
-            (cx - int(5 * s), top + int(2 * s)), (cx - int(1 * s), top - int(7 * s)),
-            (cx + int(2 * s), top - int(2 * s)), (cx + int(4 * s), top - int(11 * s)),
-            (cx + int(6 * s), top + int(2 * s))])
-    elif crest == "shard":
-        pygame.draw.polygon(surface, colour, [
-            (cx - int(4 * s), top + int(1 * s)), (cx, top - int(12 * s)),
-            (cx + int(4 * s), top + int(1 * s))])
+        pygame.draw.ellipse(surface, colour, (x+w*.23,y+h*.06,w*.54,max(3,h*.12)), line)
+    elif crest in ("cap", "tophat", "bobble"):
+        hat = pygame.Rect(x+w*.20,y+h*.075,w*.60,h*.15)
+        if crest == "tophat":
+            hat.inflate_ip(-w*.20, 0)
+        pygame.draw.rect(surface, colour, hat, border_radius=line)
+        pygame.draw.rect(surface, skin.outline, hat, line, border_radius=line)
+        pygame.draw.line(surface, skin.outline, at(.17,.22), at(.83,.22), line)
+        if crest == "bobble":
+            pygame.draw.circle(surface, skin.sole, at(.5,.085), max(1,int(h*.065)))
+        if crest == "tophat":
+            pygame.draw.line(surface, lerp_colour(colour,SNOW,.45), at(.34,.18), at(.66,.18), line)
     elif crest == "antenna":
-        pygame.draw.line(surface, colour, (cx, top), (cx, top - int(9 * s)), max(1, int(2 * s)))
-        pygame.draw.circle(surface, colour, (cx, top - int(10 * s)), max(2, int(3 * s)))
+        pygame.draw.line(surface, skin.outline, at(.5,.23), at(.63,.08), line)
+        pygame.draw.circle(surface, colour, at(.63,.085), max(1,int(h*.07)))
 
 
 def _draw_eyes(surface, skin, rect, s, look, blink):
     """The face. This is what makes two skins read as two characters."""
     style = skin.look
     lx, ly = look
-    ey = rect.y + int(rect.h * 0.18) + int(ly)
+    ey = rect.y + int(rect.h * (.30 if skin.crest else .24)) + int(ly)
     w = max(2, int(4 * s))
-    h = max(2, int(9 * s))
+    h = max(2, int(7 * s))
     gap = int(5 * s)
     if blink:
         for side in (-1, 1):
@@ -179,21 +173,24 @@ def _draw_eyes(surface, skin, rect, s, look, blink):
     if style == "visor":
         bar = pygame.Rect(rect.x + int(3 * s), ey, rect.w - int(6 * s), h)
         pygame.draw.rect(surface, skin.eyes, bar, border_radius=max(1, int(3 * s)))
+        pygame.draw.line(surface, skin.scarf, (bar.left+2,bar.centery), (bar.right-3,bar.centery), max(1,int(s)))
         return
     if style == "goggles":
-        bar = pygame.Rect(rect.x + int(2 * s), ey, rect.w - int(4 * s), h)
-        pygame.draw.rect(surface, skin.eyes, bar, border_radius=max(1, int(3 * s)))
-        pygame.draw.rect(surface, skin.scarf, (rect.x, ey + h // 3, rect.w, max(1, int(2 * s))))
+        for d in (-1, 1):
+            center = (rect.centerx+d*gap,ey+h//2)
+            pygame.draw.circle(surface, skin.outline, center, max(2,int(4*s)))
+            pygame.draw.circle(surface, SNOW, center, max(1,int(3*s)))
+            pygame.draw.circle(surface, skin.eyes, (center[0]+int(lx*.45),center[1]), max(1,int(1.4*s)))
         return
     if style == "cyclops":
         pygame.draw.circle(surface, skin.eyes, (rect.centerx + int(lx), ey + h // 2),
-                           max(3, int(7 * s)))
+                           max(3, int(5 * s)))
         pygame.draw.circle(surface, skin.outline, (rect.centerx + int(lx), ey + h // 2),
                            max(1, int(3 * s)))
         return
     if style == "monocle":
         left = rect.centerx - gap + int(lx)
-        pygame.draw.circle(surface, skin.eyes, (left, ey + h // 2), max(3, int(6 * s)),
+        pygame.draw.circle(surface, skin.eyes, (left, ey + h // 2), max(3, int(4 * s)),
                            max(1, int(2 * s)))
         pygame.draw.rect(surface, skin.eyes, (left - w // 2, ey + int(2 * s), w, h - int(4 * s)))
         right = rect.centerx + gap + int(lx)
@@ -207,7 +204,7 @@ def _draw_eyes(surface, skin, rect, s, look, blink):
             pygame.draw.rect(surface, skin.eyes, (ex - w // 2, ey + int(2 * s), w, h - int(4 * s)),
                              border_radius=max(1, int(2 * s)))
         elif style == "wide":
-            pygame.draw.circle(surface, skin.eyes, (ex, ey + h // 2), max(3, int(6 * s)))
+            pygame.draw.circle(surface, skin.eyes, (ex, ey + h // 2), max(3, int(4 * s)))
             pygame.draw.circle(surface, skin.body, (ex, ey + h // 2), max(1, int(2 * s)))
         elif style == "ring":
             pygame.draw.circle(surface, skin.eyes, (ex, ey + h // 2), max(3, int(5 * s)),

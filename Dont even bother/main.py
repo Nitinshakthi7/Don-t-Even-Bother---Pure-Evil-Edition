@@ -136,7 +136,7 @@ class Game:
 
             self.scenes.update(dt, events)
             self.scenes.draw(self.screen)
-            if self.save.settings["film_grain"] and self.grain:
+            if self.save.settings["film_grain"] and self.save.settings.get("reduce_motion") is not True and self.grain:
                 self.grain_index = (self.grain_index + 1) % (len(self.grain) * 2)
                 self.screen.blit(self.grain[self.grain_index // 2], (0, 0))
             pygame.display.flip()

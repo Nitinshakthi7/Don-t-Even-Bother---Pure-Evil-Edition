@@ -11,9 +11,14 @@ import random
 import pygame
 
 import packs
-from graphics import draw_text, panel, dim, Background, vertical_gradient
+import look
+from graphics import TileArt, draw_text, panel, dim
+from enemies import Crawler, SpikeCrawler, Mimic, Swooper, Sentry, Oracle, Learner, KeyItem
+from traps import (Door, Checkpoint, Spring, FlipBlock, BlinkBlock, ConveyorBlock, IceBlock)
+from world_art import WorldBackdrop, EDGE
+import cosmetics
 from levels import LevelDef, to_dict
-from scenes import Scene, SandboxScene, _share_file
+from scenes import ChoiceScene, Scene, SandboxScene, action_sheet, draw_action_button, preview_copy
 from settings import (VIRTUAL_W, VIRTUAL_H, ROWS, THEMES, PAPER, MUTED, DIM, GOLD, BLOOD, TOXIC, INK, EMBER, ICE, STEEL,
                       STEEL_DARK, DARK_BLOOD, EDITOR_LINES, EDITOR_NAMES, PACK_LINES, PROOF_LINES, PHYSICS_HZ)
 from utils import clamp
@@ -21,26 +26,32 @@ from world import TILES, LOOKS_SOLID
 
 CELL = 25                           # a tile on the editor's grid, in pixels (the game's are 40)
 VIEW_COLS = 48                      # columns on screen at once; the view scrolls to follow the cursor
-GRID_TOP = 78
+GRID_TOP = 83
 MIN_W, MAX_W, WIDTH_STEP = 32, 120, 4
 GROUND = 3                          # solid rows at the bottom of a new map
 FOLLOW = 3                          # keyboard cursor keeps this many columns between it and the edge
 PALETTE = tuple(ch for ch in TILES if not ch.isdigit())
-CHIPS = [pygame.Rect(40 + i * 32, 588, 30, 30) for i in range(len(PALETTE))]   # all end left of the COL / ROW text
-BAR, TRAY = pygame.Rect(24, 12, VIRTUAL_W - 48, 46), pygame.Rect(24, 580, VIRTUAL_W - 48, 78)
+CHIPS = [pygame.Rect(40 + i * 36, 586, 30, 30) for i in range(len(PALETTE))]   # 36 pitch, all 33 tiles on one row
+BAR, TRAY = pygame.Rect(0, 0, VIRTUAL_W, 62), pygame.Rect(0, 572, VIRTUAL_W, 80)
 ARROWS = {pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0), pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1)}
 WIDER, NARROWER = (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS), (pygame.K_MINUS, pygame.K_KP_MINUS)
-FOOTER = ("ARROWS  move     SPACE  paint     DEL  erase     Q / E  tile     - / +  width     TAB  theme     "
-          "N  name     T  test     S  save     C  copy code     ESC  back")
-# what a tile looks like on the grid: by character first, then by kind (TILES), else the theme's block
-CHAR_COLOURS = {"R": BLOOD, "U": ICE, "X": DARK_BLOOD}
-KIND_COLOURS = {"spawn": TOXIC, "door": GOLD, "checkpoint": ICE, "spring": EMBER, "enemy": BLOOD, "key": GOLD,
-                "conveyor": STEEL_DARK, "ice": ICE}
-SPIKES = {"^": 0, ">": 1, "v": 2, "<": 3, "h": 0}          # quarter turns clockwise from pointing up
+HINTS = [("Arrows", "Move"), ("Space", "Paint"), ("Del", "Erase"), ("T", "Test"), ("S", "Save"), ("C", "Copy code"),
+         ("Esc", "Back")]                       # Q / E, - / + , Tab and N live on the bar and the tray
+FOOTER = "     ".join(f"{k}  {v}" for k, v in HINTS)
+SPIKES = {"^": "up", ">": "right", "v": "down", "<": "left", "h": "up"}
+BRUSH_ACTORS = {
+    "G": Door, "X": Door, "K": Checkpoint, "C": Checkpoint, "B": Spring,
+    "e": Crawler, "S": SpikeCrawler, "m": Mimic, "u": Swooper, "o": Sentry,
+    "O": Oracle, "N": Learner, "k": KeyItem, "I": IceBlock,
+    "R": lambda x, y: FlipBlock(x, y, "red"), "U": lambda x, y: FlipBlock(x, y, "blue"),
+    "T": lambda x, y: BlinkBlock(x, y, 0), "Y": lambda x, y: BlinkBlock(x, y, 1),
+    "{": lambda x, y: ConveyorBlock(x, y, -1), "}": lambda x, y: ConveyorBlock(x, y, 1),
+}
+EDITOR_LABELS = set("~xihXCMRTUYPGK")
 
 
 def new_grid(width=48):
-    """A fresh map that already works: ground along the bottom, P on the left, G on the right."""
+    """A fresh map with a start, exit and solid ground."""
     rows = [["."] * width for _ in range(ROWS - GROUND)] + [["#"] * width for _ in range(GROUND)]
     rows[ROWS - GROUND - 1][2] = "P"
     rows[ROWS - GROUND - 1][width - 3] = "G"
@@ -53,29 +64,31 @@ def grid_to_level(rows, name, theme, number=packs.CUSTOM):
                     intro=EDITOR_LINES["intro"])
 
 
-def _tile_art(ch, theme):
-    """One CELL-sized picture of a map character, drawn simply but in the theme's colours."""
-    s = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
-    full = s.get_rect()
-    if ch in "#~xciM":                                        # things that look like ground
-        pygame.draw.rect(s, (*theme["block"], 130 if ch in "~iM" else 255), full)
-        pygame.draw.rect(s, theme["block_dark"], full, 1)
-        if ch != "#":
-            draw_text(s, ch, full.center, 16, PAPER, bold=True)
+def _tile_art(ch, art):
+    """Reuse the runtime silhouettes, with labels for authored distinctions."""
+    if ch in "#~xciM":
+        image = art.make_block_surface((False,) * 4, 0, ch == "c")
     elif ch in SPIKES:
-        c, top, bottom = CELL / 2, 4, CELL - 2
-        points = [(c - 9, bottom), (c, top), (c + 9, bottom)]
-        art = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
-        if ch == "h":
-            pygame.draw.polygon(art, STEEL, points, 2)        # hidden: just an outline
-        else:
-            pygame.draw.polygon(art, STEEL, points)
-            pygame.draw.polygon(art, INK, points, 1)
-        s.blit(pygame.transform.rotate(art, -90 * SPIKES[ch]), (0, 0))
+        image = art.spikes[SPIKES[ch]]
     else:
-        colour = CHAR_COLOURS.get(ch) or KIND_COLOURS.get(TILES[ch][0]) or theme["accent"]
-        pygame.draw.rect(s, colour, full.inflate(-4, -4), border_radius=6)
-        draw_text(s, ch, full.center, 16, INK if sum(colour) > 420 else PAPER, bold=True)
+        image = pygame.Surface((80, 96), pygame.SRCALPHA)
+        if ch == "P":
+            cosmetics.draw_body(image, cosmetics.DEFAULT, pygame.Rect(27, 28, 26, 34))
+        elif ch in BRUSH_ACTORS:
+            actor = BRUSH_ACTORS[ch](0, 0)
+            if isinstance(actor, (Door, Checkpoint)):
+                actor.draw(image, (-20, -40), art, 0)
+            else:
+                actor.draw(image, (-20, -23), art, 0)
+        if image.get_bounding_rect().w:
+            image = image.subsurface(image.get_bounding_rect())
+    s = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
+    if image.get_width() and image.get_height():
+        scaled = pygame.transform.smoothscale(image, image.get_rect().fit(s.get_rect()).size)
+        s.blit(scaled, scaled.get_rect(center=s.get_rect().center))
+    if ch in EDITOR_LABELS:
+        pygame.draw.rect(s, EDGE, (0, CELL-12, 12, 12))
+        draw_text(s, ch, (6, CELL-6), 12, PAPER, "mono", bold=True)
     return s
 
 
@@ -155,17 +168,21 @@ class EditorScene(Scene):
     def _set_theme(self, theme):
         self.theme = theme
         t = THEMES[theme]
-        self.bg = Background(t, seed=41)
-        self.sky = vertical_gradient(VIEW_COLS * CELL, ROWS * CELL, t["sky_top"], t["sky_bottom"])
-        dim(self.sky, 120)
-        self.art = {ch: _tile_art(ch, t) for ch in PALETTE if ch != "."}
-        self.cap = self.art["#"].copy()                       # ground with nothing on top of it
-        pygame.draw.rect(self.cap, t["block_top"], (0, 0, CELL, 5))
+        self.sky = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
+        WorldBackdrop(theme, t, 71).draw(self.sky, 0)
+        dim(self.sky, 105)
+        self.tile_art = TileArt(t)
+        self.tile_art.reduce_motion = True
+        self.art = {ch: _tile_art(ch, self.tile_art) for ch in PALETTE if ch != "."}
         self.map = self.chrome = None
 
     def _draw_map(self):
         """The whole grid as one picture, redrawn only after an edit."""
+        def joined(x, y):
+            return 0 <= y < ROWS and 0 <= x < self.width and self.rows[y][x] in LOOKS_SOLID
+
         surf = pygame.Surface((self.width * CELL, ROWS * CELL), pygame.SRCALPHA)
+        terrain = {}
         line = (255, 255, 255, 16)
         for c in range(self.width + 1):
             pygame.draw.line(surf, line, (c * CELL, 0), (c * CELL, ROWS * CELL))
@@ -173,8 +190,14 @@ class EditorScene(Scene):
             pygame.draw.line(surf, line, (0, r * CELL), (self.width * CELL, r * CELL))
         for r, row in enumerate(self.rows):
             for c, ch in enumerate(row):
-                if ch == "#" and (r == 0 or self.rows[r - 1][c] not in LOOKS_SOLID):
-                    surf.blit(self.cap, (c * CELL, r * CELL))
+                if ch == "#":
+                    neighbours = (joined(c, r-1), joined(c, r+1), joined(c-1, r), joined(c+1, r))
+                    key = (neighbours, (c*7919+r*104729) % 17)
+                    tile = terrain.get(key)
+                    if tile is None:
+                        image = self.tile_art.make_block_surface(*key)
+                        tile = terrain[key] = pygame.transform.smoothscale(image, (CELL, CELL))
+                    surf.blit(tile, (c * CELL, r * CELL))
                 elif ch != ".":
                     surf.blit(self.art[ch], (c * CELL, r * CELL))
         return surf
@@ -252,12 +275,7 @@ class EditorScene(Scene):
         defn = self._checked()
         if defn is None:
             return
-        where = packs.copy(packs.level_code(defn, self.proof), _share_file())
-        if where is None:
-            self._refuse(PACK_LINES["copy_failed"])
-            return
-        self.game.audio.play("ui_select")
-        self._say(PACK_LINES["copied" if where == "clipboard" else "copied_file"], TOXIC)
+        preview_copy(self.game, packs.level_code(defn, self.proof), "level")
 
     def _step(self, dx, dy):
         """Move the keyboard cursor one tile; holding paint (or DEL) draws (or erases) as it goes."""
@@ -277,10 +295,52 @@ class EditorScene(Scene):
         self.chrome = None
         self.game.audio.play("ui_move")
 
+    def _change_theme(self):
+        names = list(THEMES)
+        self._set_theme(names[(names.index(self.theme) + 1) % len(names)])
+        self._changed(grid=False)
+        self.game.audio.play("ui_move")
+
+    def _change_name(self):
+        self.name = EDITOR_NAMES[(EDITOR_NAMES.index(self.name) + 1) % len(EDITOR_NAMES)]
+        self._changed(grid=False)
+        self.game.audio.play("ui_move")
+
+    def _resize_request(self, step):
+        width = self.width + step
+        if MIN_W <= width < self.width and any(
+                tile != ("#" if r >= ROWS - GROUND and row[width - 1] == "#" else ".")
+                for r, row in enumerate(self.rows) for tile in row[width:]):
+            self.game.scenes.push(ChoiceScene(
+                self.game, "Crop the right edge?", ["Narrowing removes tiles from the last four columns."],
+                [("Keep width", None), ("Narrow map", lambda: self.resize(step))], kicker="LEVEL EDITOR",
+            ))
+        else:
+            self.resize(step)
+
+    def _close(self):
+        self.game.audio.play("ui_back")
+        self.game.scenes.switch(self.back())
+
+    def _leave_request(self):
+        if self.dirty:
+            self.game.scenes.push(ChoiceScene(
+                self.game, "Leave this draft?", ["You have unsaved edits. Leaving discards them."],
+                [("Keep editing", None), ("Discard and leave", self._close)], kicker="LEVEL EDITOR",
+            ))
+        else:
+            self._close()
+
     # ------------------------------------------------------------ the frame
     def update(self, dt, events):
         super().update(dt, events)
         controls, audio = self.game.controls, self.game.audio
+        if action_sheet(self, events, "Editor actions", [
+                ("Test play", self._test), ("Save" if self.proof else "Save locked", self._save),
+                ("Copy code", self._copy), ("Change name", self._change_name), ("Change theme", self._change_theme),
+                ("Narrow map", lambda: self._resize_request(-WIDTH_STEP)),
+                ("Widen map", lambda: self._resize_request(WIDTH_STEP)), ("Leave editor", self._leave_request)]):
+            return
         if self.note:
             self.note[1] -= dt
             if self.note[1] <= 0:
@@ -293,6 +353,16 @@ class EditorScene(Scene):
                     self._step(*ARROWS[self.repeat[0]])
             else:
                 self.repeat = None
+        if look.device(self.game) == "gamepad":
+            dx = int(controls.consume("right")) - int(controls.consume("left"))
+            dy = int(controls.consume("down")) - int(controls.consume("up"))
+            if dx or dy:
+                self._step(dx, dy)
+            if controls.consume("dash"):
+                self.paint(*self.cell, ".")
+            brush = int(controls.consume("next_tab")) - int(controls.consume("previous_tab"))
+            if brush:
+                self._pick(brush)
         for e in events:
             if e.type == pygame.KEYDOWN:
                 if e.key in ARROWS:
@@ -303,16 +373,12 @@ class EditorScene(Scene):
                 elif e.key in (pygame.K_q, pygame.K_e):
                     self._pick(1 if e.key == pygame.K_e else -1)
                 elif e.key in WIDER or e.key in NARROWER:
-                    self.resize(WIDTH_STEP if e.key in WIDER else -WIDTH_STEP)
+                    self._resize_request(WIDTH_STEP if e.key in WIDER else -WIDTH_STEP)
+                    return
                 elif e.key == pygame.K_TAB:
-                    names = list(THEMES)
-                    self._set_theme(names[(names.index(self.theme) + 1) % len(names)])
-                    audio.play("ui_move")
-                    self._changed(grid=False)
+                    self._change_theme()
                 elif e.key == pygame.K_n:
-                    self.name = EDITOR_NAMES[(EDITOR_NAMES.index(self.name) + 1) % len(EDITOR_NAMES)]
-                    audio.play("ui_move")
-                    self._changed(grid=False)
+                    self._change_name()
                 elif e.key == pygame.K_t:
                     self._test()
                     return
@@ -343,46 +409,42 @@ class EditorScene(Scene):
         if controls.consume("confirm"):
             self.paint(*self.cell, self.tile)
         if controls.consume("back"):
-            if self.dirty and not self.warned:
-                self.warned = True
-                self._refuse(EDITOR_LINES["unsaved"])
-            else:
-                audio.play("ui_back")
-                self.game.scenes.switch(self.back())
+            self._leave_request()
 
     def _draw_chrome(self):
-        """The panels and the palette chips, on one transparent sheet: they only change with the
+        """The bar, the tray and the palette chips, on one transparent sheet: they only change with the
         theme, the width or the selected tile, so they aren't rebuilt every frame."""
         sheet = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-        panel(sheet, BAR, fill=(22, 18, 30, 235), border=(255, 255, 255, 34), width=2)
-        panel(sheet, self.grid_rect().inflate(12, 12), fill=(22, 18, 30, 235),
-              border=(*THEMES[self.theme]["accent"], 150), width=2)
-        panel(sheet, TRAY, fill=(22, 18, 30, 235), border=(255, 255, 255, 34), width=2)
+        pygame.draw.rect(sheet, look.BLACK, BAR)
+        pygame.draw.rect(sheet, look.BLACK, TRAY)
+        pygame.draw.rect(sheet, look.DRY, self.grid_rect().inflate(8, 8), 2)
         for ch, chip in zip(PALETTE, CHIPS):
             live = ch == self.tile
-            panel(sheet, chip, fill=(44, 36, 58, 235) if live else (14, 11, 20, 200),
-                  border=(*GOLD, 230) if live else (255, 255, 255, 24), radius=6, width=2)
+            pygame.draw.rect(sheet, look.RAISED, chip)
             if ch != ".":
                 sheet.blit(self.art[ch], self.art[ch].get_rect(center=chip.center))
+            if live:
+                pygame.draw.rect(sheet, look.BLACK, chip.inflate(6, 6), 2)
+                pygame.draw.rect(sheet, look.PAPER, chip.inflate(2, 2), 3)
+                pygame.draw.polygon(sheet, look.PAPER, [(chip.centerx - 6, chip.top - 6), (chip.centerx + 6, chip.top - 6),
+                                                        (chip.centerx, chip.top + 1)])          # the wedge on the brush
         return sheet
 
     def draw(self, surface):
-        self.bg.draw(surface, self.time * 10)
-        dim(surface, 165)
+        surface.blit(look.scratch_field(), (0, 0))
         if self.chrome is None:
             self.chrome = self._draw_chrome()
         surface.blit(self.chrome, (0, 0))
 
         bar = BAR
-        left = draw_text(surface, EDITOR_LINES["title"], (bar.left + 18, bar.centery), 14, DIM, bold=True,
-                         anchor="midleft")
-        left = draw_text(surface, self.name.upper(), (left.right + 16, bar.centery), 20, GOLD, bold=True,
-                         anchor="midleft")
-        draw_text(surface, EDITOR_LINES["bar"].format(theme=self.theme.upper(), width=self.width),
-                  (left.right + 16, bar.centery), 16, MUTED, bold=True, anchor="midleft")
+        x = draw_text(surface, EDITOR_LINES["title"], (24, bar.centery + 2), 30, PAPER, "display", anchor="midleft").right + 28
+        for key, word in (("N", self.name), ("Tab", self.theme.title()), ("- / +", f"{self.width} wide")):
+            k = draw_text(surface, key, (x, bar.centery), 15, PAPER, "mono", bold=True, anchor="midleft")
+            w = draw_text(surface, word, (k.right + 10, bar.centery), 15, look.MUTED, "mono", bold=True, anchor="midleft")
+            x = w.right + 30
         proven = self.proof is not None
         draw_text(surface, PROOF_LINES[("saved" if self.saved else "kept") if proven else "none"],
-                  (bar.right - 18, bar.centery), 14, TOXIC if proven else DIM, bold=True, anchor="midright")
+                  (bar.right - 24, bar.centery), 15, look.RED if not proven else PAPER, "mono", bold=True, anchor="midright")
 
         grid = self.grid_rect()
         surface.blit(self.sky, grid.topleft, (0, 0, grid.width, grid.height))
@@ -394,22 +456,27 @@ class EditorScene(Scene):
             pygame.draw.rect(surface, DIM, track)
             thumb = pygame.Rect(track.left + track.width * self.view // self.width, track.top,
                                 track.width * VIEW_COLS // self.width, 3)
-            pygame.draw.rect(surface, GOLD, thumb)
+            pygame.draw.rect(surface, PAPER, thumb)
         cx, cy = self.cell
         box = pygame.Rect(grid.left + (cx - self.view) * CELL, grid.top + cy * CELL, CELL, CELL)
-        pygame.draw.rect(surface, GOLD, box.inflate(4, 4), 2 + int(math.sin(self.time * 6) > 0), border_radius=4)
+        weight = 3 if look.reduced(self.game) else 2 + int(math.sin(self.time * 6) > 0)
+        pygame.draw.rect(surface, look.BLACK, box.inflate(6, 6), 2)
+        pygame.draw.rect(surface, PAPER, box.inflate(2, 2), weight)
 
         if self.note:
-            draw_text(surface, self.note[0], (VIRTUAL_W // 2, 557), 20, self.note[2], bold=True)
+            draw_text(surface, self.note[0], (VIRTUAL_W // 2, 552), 20, look.RED if self.note[2] == BLOOD else self.note[2],
+                      bold=True)
 
         tray = TRAY
-        draw_text(surface, EDITOR_LINES["cursor"].format(col=cx, row=cy), (tray.right - 18, CHIPS[0].centery), 14,
-                  DIM, bold=True, anchor="midright")
-        shown = draw_text(surface, self.tile, (tray.left + 18, tray.bottom - 18), 18, GOLD, bold=True,
-                          anchor="midleft")
-        draw_text(surface, TILES[self.tile][1], (shown.right + 12, tray.bottom - 18), 16, MUTED, bold=True,
-                  anchor="midleft")
-        draw_text(surface, EDITOR_LINES["mouse"], (tray.right - 18, tray.bottom - 18), 14, DIM, bold=True,
+        draw_text(surface, EDITOR_LINES["cursor"].format(col=cx, row=cy), (VIRTUAL_W - 24, tray.bottom - 18), 14,
+                  look.MUTED, "mono", bold=True, anchor="midright")
+        k = draw_text(surface, "Q / E", (24, tray.bottom - 18), 14, PAPER, "mono", bold=True, anchor="midleft")
+        shown = draw_text(surface, f"{self.tile}   {TILES[self.tile][1]}", (k.right + 14, tray.bottom - 18), 14, look.MUTED,
+                          "mono", bold=True, anchor="midleft")
+        draw_text(surface, EDITOR_LINES["mouse"], (VIRTUAL_W - 190, tray.bottom - 18), 14, look.MUTED, "mono", bold=True,
                   anchor="midright")
-
-        draw_text(surface, FOOTER, (VIRTUAL_W // 2, VIRTUAL_H - 38), 18, DIM, bold=True)
+        hints = [(k, ("Save" if proven else "Locked") if k == "S" else v) for k, v in HINTS]
+        if look.device(self.game) == "gamepad":
+            hints = [("Arrows", "Move"), ("Enter", "Paint"), ("X", "Erase"), ("LB/RB", "Brush"), ("Esc", "Back")]
+        look.action_rail(surface, hints, None, look.device(self.game))
+        draw_action_button(surface, self.game)

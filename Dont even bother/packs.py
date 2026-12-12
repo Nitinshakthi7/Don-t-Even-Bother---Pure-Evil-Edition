@@ -262,17 +262,22 @@ def copy(text, path=SHARE_FILE):
 def paste(path=SHARE_FILE):
     """What's on the clipboard, or (with no clipboard, or an empty one) in share_code.txt, or None.
     Junk comes back too: reading it is what says it's junk."""
+    return paste_with_source(path)[0]
+
+
+def paste_with_source(path=SHARE_FILE):
+    """Return the full supported payload and the place it came from."""
     texts = []
     try:
         _scrap()
         raw = pygame.scrap.get(pygame.SCRAP_TEXT)
         if raw:
-            texts.append(raw[:MAX_CODE_CHARS + 1].decode("utf-8", "ignore").replace("\x00", ""))
+            texts.append((raw[:MAX_CODE_CHARS + 1].decode("utf-8", "ignore").replace("\x00", ""), "Clipboard"))
     except (pygame.error, NotImplementedError, AttributeError):
         pass
     try:
         with open(path, encoding="utf-8") as f:
-            texts.append(f.read(MAX_CODE_CHARS + 1))
+            texts.append((f.read(MAX_CODE_CHARS + 1), path))
     except (OSError, UnicodeDecodeError):
         pass
-    return next((t.strip() for t in texts if t.strip()), None)
+    return next(((text.strip(), source) for text, source in texts if text.strip()), (None, None))

@@ -106,6 +106,9 @@ class ParticleSystem:
                 c, sn = math.cos(p.angle) * s * 0.7, math.sin(p.angle) * s * 0.7
                 pts = [(x + c, y + sn), (x - sn, y + c), (x - c, y - sn), (x + sn, y - c)]
                 pygame.draw.polygon(surface, p.color, pts)
+                if s >= 4:
+                    rim = tuple(min(255, c + 40) for c in p.color)
+                    pygame.draw.line(surface, rim, pts[0], pts[1])
             elif size < 1.5:
                 surface.fill(p.color, (int(x), int(y), 2, 2))
             else:

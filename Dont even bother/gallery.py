@@ -10,15 +10,16 @@ import os
 import pygame
 
 import ghosts
+from world_art import impact
 from renderer import WorldRenderer
-from settings import FIXED_DT, PHYSICS_HZ, VIRTUAL_W, VIRTUAL_H, GIF_SECONDS, BLOOD
+from settings import FIXED_DT, PHYSICS_HZ, VIRTUAL_W, VIRTUAL_H, GIF_SECONDS
 from utils import Camera
 from world import World
 
 FRAME_STEPS = 4                         # physics steps per GIF frame (120 Hz -> 30 fps)
 
 
-def export_gif(level_def, clip, path):
+def export_gif(level_def, clip, path, *, skin=None, reduce_motion=False, colorblind=False):
     """Write the last GIF_SECONDS of a death clip to `path`. Raises ImportError without Pillow."""
     from PIL import Image                # optional: only needed here
     run = ghosts.decode(clip["code"])
@@ -26,11 +27,15 @@ def export_gif(level_def, clip, path):
     if clip.get("spawn"):
         world.checkpoint_spawn = tuple(clip["spawn"])
         world.reset()
+    world.player.skin = skin
     renderer = WorldRenderer(world)
+    renderer.art.reduce_motion = reduce_motion
+    renderer.art.colorblind = colorblind
     camera = Camera(world.width, world.height)
     canvas = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
     first = max(0, len(run) - GIF_SECONDS * PHYSICS_HZ)
     frames = []
+    death = None
 
     def snap():
         p = world.player
@@ -39,12 +44,12 @@ def export_gif(level_def, clip, path):
         cam = (camera.view_x(), camera.view_y())
         renderer.draw_back(canvas, cam, len(frames) / 30)
         renderer.draw_world(canvas, cam, len(frames) / 30)
-        if world.state != "dead":
-            p.draw(canvas, cam[0], cam[1])
-        else:                            # the moment it went wrong
-            shade = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-            shade.fill((*BLOOD, 90))
-            canvas.blit(shade, (0, 0))
+        p.draw(canvas, cam[0], cam[1], reduce_motion=reduce_motion)
+        focus = (p.centerx, p.centery)
+        if death is not None:
+            focus = (death["x"], death["y"])
+            impact(canvas, (focus[0] - cam[0], focus[1] - cam[1]), still=reduce_motion)
+        renderer.draw_darkness(canvas, cam, focus)
         small = pygame.transform.smoothscale(canvas, (VIRTUAL_W // 2, VIRTUAL_H // 2))
         frames.append(Image.frombytes("RGB", small.get_size(), pygame.image.tobytes(small, "RGB")))
 
@@ -52,6 +57,9 @@ def export_gif(level_def, clip, path):
         if i == first:
             camera.snap(world.player.centerx, world.player.bottom)
         world.step(FIXED_DT, *ghosts.unpack(value))
+        for kind, data in world.events:
+            if kind == "death":
+                death = data
         world.events.clear()
         world.player.animate(FIXED_DT)
         if i >= first and i % FRAME_STEPS == 0:

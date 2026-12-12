@@ -11,8 +11,9 @@ from settings import (PLAYER_W, PLAYER_H, RUN_SPEED, GROUND_ACCEL, GROUND_DECEL,
                       AIR_DECEL, GRAVITY, FALL_GRAVITY_MULT, MAX_FALL_SPEED, JUMP_VELOCITY,
                       JUMP_CUT_MULT, COYOTE_TIME, JUMP_BUFFER_TIME, PLAYER_BODY, PLAYER_OUTLINE,
                       PLAYER_SCARF, INK, DOUBLE_JUMP_MULT, DASH_SPEED, DASH_TIME, DASH_COOLDOWN)
-from utils import approach, damp, clamp
+from utils import approach, damp, clamp, lerp_colour
 import cosmetics
+from world_art import EDGE, SNOW, polygon
 from cosmetics import DEFAULT as DEFAULT_SKIN
 
 
@@ -214,26 +215,50 @@ class Player:
         self.squash_x = 1 + 0.4 * amount
         self.squash_y = 1 - 0.35 * amount
 
-    def draw(self, surface, cam_x, cam_y=0):
+    def draw(self, surface, cam_x, cam_y=0, reduce_motion=False):
         if not self.alive:
             return
-        bob = math.sin(self.run_phase) * 1.5 if self.on_ground and abs(self.vx) > 20 else 0
+        bob = math.sin(self.run_phase) * 1.5 if self.on_ground and abs(self.vx) > 20 and not reduce_motion else 0
         w = self.w * self.squash_x
         h = self.h * self.squash_y
         cx = self.centerx - cam_x
-        bottom = self.y + self.h - cam_y + bob * 0.3
+        bottom = self.y + self.h - cam_y
         body = pygame.Rect(0, 0, int(w), int(h))
         body.midbottom = (int(cx), int(bottom))
+
+        x, y = body.center
+        if self.dashing:
+            for row, length in ((-5, 28), (0, 36), (5, 24)):
+                start = (x - self.dash_dir * length, y + row)
+                end = (x - self.dash_dir * 8, y + row - 2)
+                pygame.draw.line(surface, EDGE, start, end, 4)
+                pygame.draw.line(surface, SNOW, start, end)
+        elif not self.air_jump and self.vy < 0 and self.jumping:
+            for shift in (-5, 5):
+                tip = x + shift, body.bottom + 3
+                points = [(tip[0] - 3, tip[1] + 3), tip, (tip[0] + 3, tip[1] + 3)]
+                pygame.draw.lines(surface, EDGE, False, points, 3)
+                pygame.draw.lines(surface, SNOW, False, points)
 
         # scarf behind the body
         skin = self.skin or DEFAULT_SKIN
         pts = [(int(x - cam_x), int(y - cam_y + bob * 0.3)) for x, y in self.scarf]
         if len(pts) > 1:
-            pygame.draw.lines(surface, skin.scarf, False, pts, 5)
-            pygame.draw.circle(surface, skin.scarf, pts[-1], 3)
+            if reduce_motion:
+                nx, ny = pts[0]
+                pts = [(nx - self.facing * i * 4, ny + i // 2) for i in range(len(pts))]
+            upper = [(x, y - 3) for x, y in pts]
+            lower = [(x, y + 3) for x, y in reversed(pts)]
+            x, y = pts[-1]
+            notch = (x + self.facing * 3, y)
+            polygon(surface, skin.scarf, upper + [notch] + lower, EDGE, 1)
+            fold = lerp_colour(skin.scarf, EDGE, .33)
+            pygame.draw.lines(surface, fold, False, [(x, y+1) for x,y in pts], 2)
+            pygame.draw.lines(surface, lerp_colour(skin.scarf, SNOW, .22), False,
+                              [(x, y-2) for x,y in pts[:-1]])
 
         # the body itself is drawn by cosmetics, so the character looks the same
         # here as it does on the menus
         look_x = self.facing * 3 + clamp(self.vx / 120, -2, 2)
         look_y = clamp(self.vy / 400, -2, 3)
-        cosmetics.draw_body(surface, skin, body, look=(look_x, look_y), blink=self.blink > 0)
+        cosmetics.draw_body(surface, skin, body, look=(look_x, look_y), blink=self.blink > 0 and not reduce_motion)
