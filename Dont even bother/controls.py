@@ -28,6 +28,8 @@ PAD_BUTTONS = {
     "pause": (7,),
     "restart": (3, 6),
     "dash": (2,),
+    "previous_tab": (4,),
+    "next_tab": (5,),
 }
 
 AXIS_DEADZONE = 0.45
@@ -81,6 +83,7 @@ class Controls:
         self._pad_buttons_held = set()
         self._pad_dirs_prev = set()
         self.pads = {}
+        self.browser_held = ()
         self.touch = TouchControls()      # stays invisible until a finger lands
         self.last_device = "keyboard"
         pygame.joystick.init()
@@ -103,8 +106,10 @@ class Controls:
         self.touch.begin_frame()
         # Turn stick/d-pad directions into "pressed" edges for menus
         dirs = self._pad_directions()
-        for d in dirs - self._pad_dirs_prev:
-            self.pressed.add(d)
+        new_directions = dirs - self._pad_dirs_prev
+        if new_directions:
+            self.last_device = "gamepad"
+            self.pressed.update(new_directions)
         self._pad_dirs_prev = dirs
 
     def process_event(self, event):
@@ -159,7 +164,7 @@ class Controls:
         return dirs
 
     def held(self, action):
-        if self.touch.held(action):
+        if action in self.browser_held or self.touch.held(action):
             return True
         keys = pygame.key.get_pressed()
         try:

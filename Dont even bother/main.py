@@ -281,6 +281,13 @@ class Game:
         if WEB_BENCH:
             self.bench_lines = bench_primitives(self.screen)
             self.bench_lines.insert(0, f"{self.screen.get_bitsize()}bpp flags={self.screen.get_flags()}")
+
+        browser_input = None
+        if WEB:
+            import platform as browser
+            from browser_bridge import BrowserInput
+            browser_input = BrowserInput(browser.window)
+        first_frame = True
         while self.running:
             dt = min(self.clock.tick(self._frame_rate()) / 1000.0, 0.1)
             self.controls.begin_frame()
@@ -297,6 +304,8 @@ class Game:
                     continue
                 self.controls.process_event(event)
 
+            if browser_input:
+                browser_input.update(self)
             t_update = time.perf_counter()
             self.scenes.update(dt, events)
             t_draw = time.perf_counter()
@@ -305,7 +314,7 @@ class Game:
             # how heavy drawing is (a running average, in ms): above ~14 a phone cannot hold 60, so it is paced down
             self._draw_ema = self._draw_ema * 0.9 + (t_done - t_draw) * 100.0
             self._slow = self._draw_ema > 14.0 if not self._slow else self._draw_ema > 11.0
-            if self.save.settings["film_grain"] and self.grain:
+            if self.save.settings["film_grain"] and not self.save.settings.get("reduce_motion") and self.grain:
                 self.grain_index = (self.grain_index + 1) % (len(self.grain) * 2)
                 self.screen.blit(self.grain[self.grain_index // 2], (0, 0))
             if self.show_perf:
@@ -317,6 +326,11 @@ class Game:
                                  "fps": 1.0 / max(dt, 1e-6)}
                 self._draw_perf()
             pygame.display.flip()
+            if browser_input:
+                browser_input.draw(self.scenes.top)
+                if first_frame:
+                    getattr(browser_input.window, "__debFirstFrame")()
+                    first_frame = False
             # hand the frame back to the browser's event loop; on desktop this
             # costs nothing measurable and keeps one code path for both
             await asyncio.sleep(0)

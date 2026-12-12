@@ -42,6 +42,7 @@ from settings import (TILE, CRUMBLE_DELAY, FAKE_BLOCK_DELAY, HIDDEN_SPIKE_RANGE,
                       HIDDEN_SPIKE_HEIGHT, DROP_GRAVITY, GOLD, INK, PAPER, MUTED, STEEL, MEMORY_SHOW_TIME)
 from utils import ease_in_out, lerp
 from graphics import draw_door
+from world_art import EDGE, SNOW, PLUM, polygon
 
 FALL_AWAY = 1600   # how far falling blocks drop before they disappear
 
@@ -101,7 +102,7 @@ class Block(Entity):
         if not self.solid:
             return
         img = art.block_image(self)
-        lift = int(math.sin(self.group.pop * math.pi) * 6) if self.group else 0
+        lift = int(math.sin(self.group.pop * math.pi) * 6) if self.group and not getattr(art, "reduce_motion", False) else 0
         surface.blit(img, (self.rect.x - cam[0], self.rect.y - cam[1] - lift))
 
 
@@ -147,7 +148,7 @@ class CrumbleBlock(Block):
             return
         img = art.block_image(self)
         shake = 0
-        if self.timer is not None and not self.falling:
+        if self.timer is not None and not self.falling and not getattr(art, "reduce_motion", False):
             shake = int(math.sin(t * 90) * 2)
         surface.blit(img, (self.rect.x - cam[0] + shake, self.rect.y + self.fall_y - cam[1]))
 
@@ -185,7 +186,7 @@ class InvisibleBlock(Block):
         if not self.visible:
             return
         img = art.block_image(self)
-        lift = int(math.sin(self.reveal_anim * math.pi) * 8)
+        lift = 0 if getattr(art, "reduce_motion", False) else int(math.sin(self.reveal_anim * math.pi) * 8)
         surface.blit(img, (self.rect.x - cam[0], self.rect.y - cam[1] - lift))
 
 
@@ -196,7 +197,7 @@ class MemoryBlock(Block):
     def draw(self, surface, cam, art, t):
         world = getattr(art, "world", None)         # LevelArt knows its World; the clock lives there
         left = MEMORY_SHOW_TIME - (world.time if world else 0.0)
-        if left > 0.4 or (left > 0 and int(left * 12) % 2):      # it flickers just before it goes
+        if left > 0.4 or (left > 0 and (getattr(art, "reduce_motion", False) or int(left * 12) % 2)):      # it flickers just before it goes
             super().draw(surface, cam, art, t)
             return
         # gone: four faint corner ticks are all you get
@@ -217,6 +218,8 @@ class PlateBlock(Block):
         self.trigger = trigger
 
     def draw(self, surface, cam, art, t):
+        if not self.solid:
+            return
         super().draw(surface, cam, art, t)
         world = getattr(art, "world", None)
         pressed = world is not None and self.trigger in world.fired
@@ -224,7 +227,8 @@ class PlateBlock(Block):
         lift = 2 if pressed else 7                 # clicked down flush once it has gone off
         plate = pygame.Rect(r.x + 3, r.y - lift, r.w - 6, lift + 4)
         pygame.draw.rect(surface, STEEL, plate, border_radius=3)
-        pygame.draw.rect(surface, INK, plate, 2, border_radius=3)
+        pygame.draw.rect(surface, EDGE, plate, 2, border_radius=3)
+        pygame.draw.line(surface, SNOW, (plate.left + 4, plate.top + 2), (plate.right - 5, plate.top + 2))
         for x in (plate.x + 6, plate.right - 7):
             pygame.draw.circle(surface, INK, (x, plate.centery), 2)
 
@@ -259,23 +263,31 @@ class SwitchBlock(Block):
         """mark: a shape that tells this block apart without its colour (colour-blind cues)."""
         r = self.rect.move(-cam[0], -cam[1])
         if self.solid:
-            pygame.draw.rect(surface, fill, r, border_radius=4)
-            pygame.draw.rect(surface, edge, r, 3, border_radius=4)
-            light = tuple(min(255, c + 60) for c in fill)
-            pygame.draw.rect(surface, light, (r.x + 5, r.y + 5, r.w - 10, 5), border_radius=2)
+            pygame.draw.rect(surface, EDGE, r)
+            pygame.draw.rect(surface, fill, r.inflate(-4, -4))
+            pygame.draw.line(surface, edge, (r.left + 2, r.top + 2), (r.right - 3, r.top + 2), 2)
+            polygon(surface, edge, [(r.left + 2, r.bottom - 3), (r.right - 3, r.bottom - 11),
+                                    (r.right - 3, r.bottom - 3)], None)
+        else:
+            for i in range(2, TILE - 3, 8):
+                for a, b in (((r.x + i, r.y + 1), (r.x + i + 4, r.y + 1)),
+                             ((r.x + i, r.bottom - 2), (r.x + i + 4, r.bottom - 2)),
+                             ((r.x + 1, r.y + i), (r.x + 1, r.y + i + 4)),
+                             ((r.right - 2, r.y + i), (r.right - 2, r.y + i + 4))):
+                    pygame.draw.line(surface, EDGE, a, b, 3)
+                    pygame.draw.line(surface, SNOW, a, b)
+        x, y = r.center
         if mark == "stripes":
-            for i in (10, 20, 30):
-                pygame.draw.line(surface, edge, (r.x + i, r.bottom - 6), (r.x + i + 8, r.y + 12), 3)
+            for n in (-10, 0, 10):
+                a, b = (x+n-3, y+8), (x+n+3, y-8)
+                pygame.draw.line(surface, EDGE, a, b, 4)
+                pygame.draw.line(surface, SNOW, a, b, 2)
         elif mark == "dot":
-            pygame.draw.circle(surface, edge, r.center, 6)
-            pygame.draw.circle(surface, (255, 255, 255), r.center, 6, 2)
-        if not self.solid:
-            # dashed outline: "this will be here soon"
-            for i in range(0, TILE, 8):
-                pygame.draw.line(surface, edge, (r.x + i, r.y + 1), (r.x + i + 4, r.y + 1), 2)
-                pygame.draw.line(surface, edge, (r.x + i, r.bottom - 2), (r.x + i + 4, r.bottom - 2), 2)
-                pygame.draw.line(surface, edge, (r.x + 1, r.y + i), (r.x + 1, r.y + i + 4), 2)
-                pygame.draw.line(surface, edge, (r.right - 2, r.y + i), (r.right - 2, r.y + i + 4), 2)
+            pygame.draw.circle(surface, EDGE, r.center, 7)
+            pygame.draw.circle(surface, SNOW, r.center, 5)
+        elif mark == "beat":
+            pygame.draw.lines(surface, EDGE, False, [(x-9,y),(x-4,y),(x,y-6),(x+4,y+6),(x+8,y),(x+11,y)], 4)
+            pygame.draw.lines(surface, SNOW, False, [(x-9,y),(x-4,y),(x,y-6),(x+4,y+6),(x+8,y),(x+11,y)], 2)
 
 
 class FlipBlock(SwitchBlock):
@@ -289,7 +301,7 @@ class FlipBlock(SwitchBlock):
 
     def draw(self, surface, cam, art, t):
         # colour-blind cue: red blocks are striped, blue blocks have a dot
-        mark = ("stripes" if self.colour == "red" else "dot") if getattr(art, "colorblind", False) else None
+        mark = "stripes" if self.colour == "red" else "dot"
         self._draw_switch(surface, cam, *self.COLOURS[self.colour], mark)
 
 
@@ -301,7 +313,7 @@ class BlinkBlock(SwitchBlock):
         self.phase = phase
 
     def draw(self, surface, cam, art, t):
-        self._draw_switch(surface, cam, (240, 200, 90), (130, 90, 20))
+        self._draw_switch(surface, cam, (183, 127, 49), GOLD, "beat")
 
 
 class ConveyorBlock(Block):
@@ -318,7 +330,14 @@ class ConveyorBlock(Block):
         pygame.draw.rect(surface, (60, 62, 72), r)
         pygame.draw.rect(surface, INK, r, 2)
         pygame.draw.rect(surface, (40, 40, 48), (r.x, r.y, r.w, 10))
-        shift = int(t * self.SPEED * self.direction) % 16
+        recess = pygame.Rect(r.x + 3, r.y + 14, r.w - 6, 20)
+        pygame.draw.rect(surface, EDGE, recess, border_radius=5)
+        for x in (r.x + 11, r.right - 11):
+            pygame.draw.circle(surface, PLUM, (x, r.y + 24), 7)
+            pygame.draw.circle(surface, EDGE, (x, r.y + 24), 3)
+            pygame.draw.arc(surface, STEEL, (x-6,r.y+18,12,12), 0, math.pi, 1)
+        pygame.draw.line(surface, STEEL, (r.left + 1, r.top), (r.right - 2, r.top))
+        shift = 0 if getattr(art, "reduce_motion", False) else int(t * self.SPEED * self.direction) % 16
         for i in range(-16, TILE + 16, 16):
             x0 = r.x + i + shift
             if r.x <= x0 <= r.right - 8:
@@ -332,7 +351,10 @@ class IceBlock(Block):
     def draw(self, surface, cam, art, t):
         r = self.rect.move(-cam[0], -cam[1])
         pygame.draw.rect(surface, (150, 210, 245), r)
-        pygame.draw.rect(surface, (220, 245, 255), (r.x, r.y, r.w, 7))
+        x, y = r.topleft
+        polygon(surface, (189, 233, 255), [(x+1,y+38),(x+23,y+1),(x+34,y+1),(x+9,y+39)], None)
+        polygon(surface, (84, 149, 191), [(x+21,y+38),(x+39,y+12),(x+39,y+38)], None)
+        pygame.draw.rect(surface, (220, 245, 255), (x, y, r.w, 7))
         pygame.draw.rect(surface, (70, 130, 180), r, 2)
         pygame.draw.line(surface, (255, 255, 255), (r.x + 8, r.y + 14), (r.x + 18, r.y + 24), 2)
         pygame.draw.line(surface, (255, 255, 255), (r.x + 22, r.y + 12), (r.x + 26, r.y + 16), 2)
@@ -386,7 +408,11 @@ class Spike(Hazard):
         # slide out of the surface while extending
         amount = int((1 - self.extend) * TILE * 0.8)
         dx, dy = {"up": (0, amount), "down": (0, -amount), "left": (amount, 0), "right": (-amount, 0)}[self.direction]
-        surface.blit(img, (self.rect.x - cam[0] + dx, self.rect.y - cam[1] + dy))
+        target = self.rect.move(-cam[0], -cam[1])
+        clip = surface.get_clip()
+        surface.set_clip(clip.clip(target))
+        surface.blit(img, (target.x + dx, target.y + dy))
+        surface.set_clip(clip)
 
 
 class HiddenSpike(Spike):
@@ -473,7 +499,7 @@ class Saw(Hazard):
         return (self.x - nx) ** 2 + (self.y - ny) ** 2 < r * r
 
     def draw(self, surface, cam, art, t):
-        img = art.saw_frame(self.radius, self.angle)
+        img = art.saw_frame(self.radius, 0 if getattr(art, "reduce_motion", False) else self.angle)
         surface.blit(img, img.get_rect(center=(int(self.x - cam[0]), int(self.y - cam[1]))))
 
     def draw_track(self, surface, cam):
@@ -516,16 +542,16 @@ class Arrow(Hazard):
         x, y = self.x - cam[0], self.y - cam[1]
         ux = 1 if self.vx > 0 else -1 if self.vx < 0 else 0
         uy = 1 if self.vy > 0 else -1 if self.vy < 0 else 0
-        tail = (x - ux * 17, y - uy * 17)
-        tip = (x + ux * 17, y + uy * 17)
-        pygame.draw.line(surface, (120, 90, 60), tail, tip, 3)
-        px, py = -uy, ux
-        head = [(tip[0] + ux * 6, tip[1] + uy * 6), (tip[0] + px * 6, tip[1] + py * 6), (tip[0] - px * 6, tip[1] - py * 6)]
-        pygame.draw.polygon(surface, PAPER, head)
-        for k in (0, 5):
-            base = (tail[0] + ux * k, tail[1] + uy * k)
-            pygame.draw.line(surface, (220, 60, 70), base, (base[0] - ux * 6 + px * 6, base[1] - uy * 6 + py * 6), 2)
-            pygame.draw.line(surface, (220, 60, 70), base, (base[0] - ux * 6 - px * 6, base[1] - uy * 6 - py * 6), 2)
+        if self.dead:
+            return
+        def at(u, v):
+            return x + ux * u - uy * v, y + uy * u + ux * v
+        pygame.draw.line(surface, EDGE, at(-16, 0), at(14, 0), 5)
+        pygame.draw.line(surface, (152, 113, 81), at(-16, 0), at(13, 0), 3)
+        pygame.draw.line(surface, SNOW, at(-12, -1), at(11, -1))
+        polygon(surface, SNOW, [at(9,-5), at(17,0), at(9,5)], EDGE, 1)
+        for u in (-15, -10):
+            pygame.draw.lines(surface, (255, 81, 69), False, [at(u-3,-4),at(u,0),at(u-3,4)], 2)
 
 
 # ================================================================== helpers
@@ -546,7 +572,8 @@ class Spring(Entity):
             pygame.draw.line(surface, (190, 190, 200), (x + 6, yy), (x + w - 6, yy - 2), 2)
         top = y + comp - 6
         pygame.draw.rect(surface, (230, 60, 70), (x - 2, top, w + 4, 7), border_radius=3)
-        pygame.draw.rect(surface, INK, (x - 2, top, w + 4, 7), 1, border_radius=3)
+        pygame.draw.rect(surface, EDGE, (x - 2, top, w + 4, 7), 2, border_radius=3)
+        pygame.draw.line(surface, SNOW, (x + 2, top + 2), (x + w - 3, top + 2))
 
 
 class Door(Entity):
@@ -588,7 +615,9 @@ class Door(Entity):
             world.emit("door_land", x=self.rect.centerx, y=self.rect.bottom)
 
     def draw(self, surface, cam, art, t):
-        draw_door(surface, self.rect.move(-cam[0], -cam[1]), t, art.theme["accent"])
+        world = getattr(art, "world", None)
+        opening = 1 if world is not None and world.state == "won" and self is world.real_door else 0
+        draw_door(surface, self.rect.move(-cam[0], -cam[1]), t, art.theme["accent"], opening)
 
 
 class FakeDoor(Door):
@@ -607,15 +636,19 @@ class Checkpoint(Entity):
 
     def draw(self, surface, cam, art, t):
         x, y = self.rect.x - cam[0], self.rect.y - cam[1]
-        pygame.draw.rect(surface, (40, 36, 48), (x, y + self.rect.h - 6, 16, 6), border_radius=2)
-        pygame.draw.line(surface, PAPER, (x + 3, y + 4), (x + 3, y + self.rect.h - 4), 3)
-        col = GOLD if self.active else MUTED
-        pts = [(x + 5, y + 4)]
-        for i in range(1, 6):
-            pts.append((x + 5 + i * 5, y + 4 + math.sin(self.wave + i * 0.8) * (2 + i * 0.4)))
-        for i in range(5, -1, -1):
-            pts.append((x + 5 + i * 5, y + 20 + math.sin(self.wave + i * 0.8) * (2 + i * 0.4)))
-        pygame.draw.polygon(surface, col, pts)
+        h = self.rect.h
+        pygame.draw.rect(surface, EDGE, (x - 3, y + h - 6, 22, 6), border_radius=2)
+        pygame.draw.line(surface, EDGE, (x + 3, y + 4), (x + 3, y + h - 4), 5)
+        pygame.draw.line(surface, SNOW, (x + 3, y + 4), (x + 3, y + h - 5), 2)
+        if self.active:
+            y -= 3
+        flutter = 0 if getattr(art, "reduce_motion", False) else int(math.sin(self.wave) * 3)
+        polygon(surface, GOLD if self.active else PLUM,
+                [(x+5,y+5),(x+32,y+9+flutter),(x+26,y+20+flutter),(x+5,y+20)])
+        if self.active:
+            pygame.draw.lines(surface, EDGE, False, [(x+11,y+12),(x+15,y+16),(x+23,y+8)], 3)
+        else:
+            pygame.draw.circle(surface, SNOW, (x+16,y+13), 4, 2)
 
 
 class FakeCheckpoint(Checkpoint):

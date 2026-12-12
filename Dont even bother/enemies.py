@@ -26,6 +26,7 @@ import pygame
 
 from settings import (TILE, GRAVITY, JUMP_VELOCITY, MAX_FALL_SPEED, INK, PAPER, BLOOD, GOLD, STEEL, STEEL_DARK,
                       ORACLE_LEAD_CAP, LEARNER_MEMORY, LEARNER_GAPS, LEARNER_HOP)
+from world_art import EDGE, SNOW, PLUM, polygon, warning
 from traps import Hazard, rect_overlap
 
 
@@ -103,21 +104,26 @@ class Crawler(Enemy):
             return
         x, y = self.rect.x - cam[0], self.rect.y - cam[1]
         w, h = self.rect.size
-        bob = int(abs(math.sin(self.anim)) * 2)
+        still = getattr(art, "reduce_motion", False)
+        bob = 0 if still else int(abs(math.sin(self.anim)) * 2)
         body = pygame.Rect(x, y + bob, w, h - bob)
-        pygame.draw.ellipse(surface, INK, body.inflate(4, 4))
-        pygame.draw.ellipse(surface, self.body, body)
+        shell = body.inflate(-2, -3)
+        shell.bottom = body.bottom - 2
+        pygame.draw.ellipse(surface, EDGE, shell)
+        pygame.draw.ellipse(surface, self.body, shell.inflate(-4, -4))
+        pygame.draw.arc(surface, SNOW, shell.inflate(-6, -5), .7, 2.7, 1)
+        polygon(surface, (80, 43, 64), [(shell.left+3,shell.centery+3),(shell.centerx,shell.bottom-3),
+                                        (shell.right-4,shell.centery+2),(shell.centerx,shell.bottom-1)], None)
         self._draw_back(surface, body)
-        # angry eyes looking the way it walks
-        ex = body.centerx + self.direction * 6
-        for side in (-1, 1):
-            pygame.draw.circle(surface, PAPER, (ex + side * 5, body.y + 9), 4)
-            pygame.draw.circle(surface, INK, (ex + side * 5 + self.direction, body.y + 10), 2)
-        pygame.draw.line(surface, INK, (ex - 9, body.y + 3), (ex - 2, body.y + 6), 2)
-        pygame.draw.line(surface, INK, (ex + 9, body.y + 3), (ex + 2, body.y + 6), 2)
-        for i, fx in enumerate((body.x + 6, body.right - 10)):
-            lift = int(math.sin(self.anim * 2 + i * math.pi) * 2)
-            pygame.draw.rect(surface, INK, (fx, body.bottom - 3 - lift, 5, 4))
+        ex = shell.centerx + self.direction * 3
+        pygame.draw.rect(surface, EDGE, (ex-9, shell.centery-4, 18, 7), border_radius=3)
+        for i in (-1, 1):
+            pygame.draw.line(surface, SNOW, (ex+i*4, shell.centery-2), (ex+i*4+self.direction, shell.centery), 2)
+        for i, fx in enumerate((body.left+6, body.right-10)):
+            lift = 0 if still else int(math.sin(self.anim * 2 + i * math.pi) * 2)
+            foot = pygame.Rect(fx, body.bottom - 4 - lift, 5, 4)
+            pygame.draw.rect(surface, EDGE, foot)
+            surface.fill(PLUM, (foot.x+1, foot.y+1, 3, 1))
 
     def _draw_back(self, surface, body):
         pass
@@ -133,8 +139,8 @@ class SpikeCrawler(Crawler):
     def _draw_back(self, surface, body):
         for i in range(4):
             bx = body.x + 4 + i * 6
-            pygame.draw.polygon(surface, STEEL, [(bx, body.y + 6), (bx + 3, body.y - 5), (bx + 6, body.y + 6)])
-            pygame.draw.polygon(surface, INK, [(bx, body.y + 6), (bx + 3, body.y - 5), (bx + 6, body.y + 6)], 1)
+            polygon(surface, SNOW, [(bx, body.y + 6), (bx + 3, body.y - 5), (bx + 7, body.y + 6)], EDGE, 1)
+            pygame.draw.line(surface, PLUM, (bx+3,body.y-2), (bx+5,body.y+5))
 
 
 class Mimic(Enemy):
@@ -172,13 +178,16 @@ class Mimic(Enemy):
     def draw(self, surface, cam, art, t):
         cx, cy = self.rect.centerx - cam[0], self.rect.centery - cam[1]
         for i in range(8):
-            a = i * math.pi / 4 + self.anim * 0.3
+            a = i * math.pi / 4 + (0 if getattr(art, "reduce_motion", False) else self.anim * .3)
             tip = (cx + math.cos(a) * 17, cy + math.sin(a) * 17)
             l = (cx + math.cos(a - 0.35) * 11, cy + math.sin(a - 0.35) * 11)
             r = (cx + math.cos(a + 0.35) * 11, cy + math.sin(a + 0.35) * 11)
-            pygame.draw.polygon(surface, STEEL, [l, tip, r])
+            polygon(surface, SNOW, [l, tip, r], EDGE, 1)
         pygame.draw.circle(surface, INK, (cx, cy), 13)
         pygame.draw.circle(surface, (150, 90, 210), (cx, cy), 11)
+        polygon(surface, (74, 37, 104), [(cx-10,cy+1),(cx-4,cy+8),(cx+6,cy+7),
+                                          (cx+2,cy+10),(cx-6,cy+9)], None)
+        pygame.draw.line(surface, (228, 202, 255), (cx-7,cy-5), (cx-3,cy-8))
         # a creepy grin that copies yours
         pygame.draw.arc(surface, PAPER, (cx - 7, cy - 4, 14, 10), math.pi + 0.3, 2 * math.pi - 0.3, 2)
         pygame.draw.circle(surface, PAPER, (cx - 4, cy - 4), 2)
@@ -227,16 +236,18 @@ class Swooper(Enemy):
 
     def draw(self, surface, cam, art, t):
         cx, cy = self.rect.centerx - cam[0], self.rect.centery - cam[1]
-        flap = math.sin(self.anim) * 8 if self.state != "rest" else 2
-        wing = (70, 40, 90)
-        pygame.draw.polygon(surface, wing, [(cx - 3, cy), (cx - 20, cy - 6 - flap), (cx - 14, cy + 6)])
-        pygame.draw.polygon(surface, wing, [(cx + 3, cy), (cx + 20, cy - 6 - flap), (cx + 14, cy + 6)])
-        pygame.draw.circle(surface, INK, (cx, cy), 10)
-        pygame.draw.circle(surface, (110, 60, 130), (cx, cy), 8)
-        eye = BLOOD if self.state != "rest" else GOLD
-        pygame.draw.circle(surface, eye, (cx - 3, cy - 1), 2)
-        pygame.draw.circle(surface, eye, (cx + 3, cy - 1), 2)
-        pygame.draw.polygon(surface, PAPER, [(cx - 3, cy + 4), (cx - 1, cy + 8), (cx + 1, cy + 4)])
+        reach = {"rest": 14, "dive": 24, "return": 21}.get(self.state, 20)
+        flap = 0 if self.state == "rest" or getattr(art, "reduce_motion", False) else int(math.sin(self.anim) * 4)
+        for d in (-1, 1):
+            pts = [(cx+d*4,cy-3),(cx+d*reach,cy-9-flap),(cx+d*(reach-5),cy+5),
+                   (cx+d*(reach-9),cy+1),(cx+d*8,cy+9),(cx+d*2,cy+4)]
+            polygon(surface, (96, 60, 117), pts)
+            pygame.draw.line(surface, (211, 163, 234), pts[0], pts[1])
+        polygon(surface, (125, 78, 143), [(cx-9,cy+5),(cx-8,cy-10),(cx-2,cy-6),
+                                            (cx+4,cy-6),(cx+9,cy-11),(cx+9,cy+5),(cx,cy+11)])
+        for d in (-1, 1):
+            pygame.draw.line(surface, SNOW, (cx+d*3,cy), (cx+d*6,cy-2), 2)
+            polygon(surface, SNOW, [(cx+d*4,cy+4),(cx+d*2,cy+8),(cx,cy+4)], None)
 
 
 class Sentry(Enemy):
@@ -273,24 +284,22 @@ class Sentry(Enemy):
 
     def draw(self, surface, cam, art, t):
         cx, cy = self.rect.centerx - cam[0], self.rect.centery - cam[1]
-        bob = int(math.sin(t * 3 + self.x) * 3)
-        cy += bob
-        pygame.draw.circle(surface, INK, (cx, cy), 18)
-        pygame.draw.circle(surface, (230, 226, 214), (cx, cy), 16)
-        iris = BLOOD if self.charging else (70, 150, 230)
-        ix, iy = cx + self.look[0] * 7, cy + self.look[1] * 7
-        pygame.draw.circle(surface, iris, (int(ix), int(iy)), 8)
-        pygame.draw.circle(surface, INK, (int(ix), int(iy)), 4)
-        if self.charging and int(t * 20) % 2:
-            pygame.draw.circle(surface, BLOOD, (cx, cy), 20, 2)
-        if self.charging and getattr(art, "colorblind", False):     # a "!" sign: about to fire, without relying on red
-            pygame.draw.polygon(surface, INK, [(cx, cy - 48), (cx - 13, cy - 24), (cx + 13, cy - 24)])
-            pygame.draw.polygon(surface, (255, 255, 255), [(cx, cy - 44), (cx - 9, cy - 27), (cx + 9, cy - 27)])
-            pygame.draw.line(surface, INK, (cx, cy - 39), (cx, cy - 33), 2)
-            pygame.draw.rect(surface, INK, (cx - 1, cy - 31, 2, 2))
-        for i in range(3):
-            a = math.pi * 0.25 + i * math.pi * 0.25
-            pygame.draw.line(surface, INK, (cx + math.cos(a) * 16, cy + 14), (cx + math.cos(a) * 18, cy + 22), 2)
+        pygame.draw.circle(surface, EDGE, (cx, cy), 17)
+        pygame.draw.circle(surface, (230, 226, 214), (cx, cy), 15)
+        polygon(surface, (147, 136, 153), [(cx-13,cy-2),(cx-6,cy+8),(cx+6,cy+10),
+                                            (cx+12,cy+7),(cx+5,cy+14),(cx-6,cy+13)], None)
+        pygame.draw.lines(surface, SNOW, False, [(cx-10,cy-7),(cx-6,cy-11),(cx,cy-12)], 2)
+        ix, iy = int(cx+self.look[0]*6), int(cy+self.look[1]*6)
+        pygame.draw.circle(surface, EDGE, (ix, iy), 8)
+        pygame.draw.circle(surface, BLOOD if self.charging else (70,150,230), (ix,iy), 7)
+        pygame.draw.circle(surface, EDGE, (ix+1,iy+1), 4)
+        pygame.draw.circle(surface, SNOW, (ix-2,iy-2), 2)
+        if self.charging:
+            pygame.draw.circle(surface, EDGE, (cx,cy), 21, 4)
+            pygame.draw.circle(surface, GOLD, (cx,cy), 20, 2)
+            warning(surface, cx, cy-29)
+        for dx in (-9,0,9):
+            pygame.draw.line(surface, EDGE, (cx+dx,cy+14), (cx+dx*.8,cy+21), 3)
 
 
 class Oracle(Sentry):
@@ -329,7 +338,7 @@ class Oracle(Sentry):
 
     def draw(self, surface, cam, art, t):
         super().draw(surface, cam, art, t)
-        cx, cy = self.rect.centerx - cam[0], self.rect.centery - cam[1] + int(math.sin(t * 3 + self.x) * 3)
+        cx, cy = self.rect.centerx - cam[0], self.rect.centery - cam[1]
         # a ring of ticks like a scope: tells it from a plain sentry by shape, not colour
         for i in range(8):
             a = i * math.pi / 4
@@ -408,6 +417,12 @@ class Learner(Enemy):
             pygame.draw.polygon(surface, INK, spike, 1)
         pygame.draw.rect(surface, INK, body.inflate(4, 4), border_radius=7)
         pygame.draw.rect(surface, (40, 160, 150), body, border_radius=6)
+        x, y = body.topleft
+        polygon(surface, (22, 89, 100), [(x+2,body.bottom-6),(body.right-2,body.bottom-9),
+                                         (body.right-4,body.bottom-2),(x+5,body.bottom-1)], None)
+        pygame.draw.lines(surface, (143,247,232), False, [(x+2,y+12),(x+2,y+5),(x+6,y+2),(x+17,y+2)])
+        for dx in (-5,0,5):
+            surface.fill((143,247,232), (body.centerx+dx,body.bottom-5,2,2))
         for side in (-1, 1):
             pygame.draw.circle(surface, PAPER, (body.centerx + side * 6, body.y + 12), 4)
             pygame.draw.circle(surface, INK, (body.centerx + side * 6, body.y + 13), 2)
@@ -455,13 +470,12 @@ class Echo(Enemy):
         if not self.visible:
             return
         body = self.rect.move(-cam[0], -cam[1])
-        glow = pygame.Surface((body.w + 16, body.h + 16), pygame.SRCALPHA)
-        pygame.draw.rect(glow, (140, 40, 200, 70), glow.get_rect(), border_radius=12)
-        surface.blit(glow, (body.x - 8, body.y - 8))
-        pygame.draw.rect(surface, (20, 6, 30), body, border_radius=8)
-        pygame.draw.rect(surface, (160, 60, 220), body, 2, border_radius=8)
-        for side in (-1, 1):
-            pygame.draw.rect(surface, BLOOD, (body.centerx + side * 5 - 2, body.y + 7, 4, 7), border_radius=2)
+        pygame.draw.rect(surface, EDGE, body, border_radius=8)
+        pygame.draw.rect(surface, (33, 18, 46), body.inflate(-4, -4), border_radius=7)
+        pygame.draw.rect(surface, (204,137,255), body.inflate(-2,-2), 1, border_radius=7)
+        for d in (-1, 1):
+            x, y = body.centerx + d*5, body.y + 12
+            polygon(surface, BLOOD, [(x-3,y-d*2),(x+3,y+d*2),(x+2,y+d*2+3),(x-2,y-d*2+3)], None)
 
 
 # ================================================================== projectiles & emitters
@@ -492,10 +506,15 @@ class Orb(Hazard):
         return not self.dead and _circle_hits(self.x, self.y, self.radius * 0.8, px, py, pw, ph)
 
     def draw(self, surface, cam, art, t):
+        if self.dead:
+            return
         cx, cy = int(self.x - cam[0]), int(self.y - cam[1])
-        pygame.draw.circle(surface, INK, (cx, cy), self.radius + 2)
-        pygame.draw.circle(surface, self.colour, (cx, cy), self.radius)
-        pygame.draw.circle(surface, PAPER, (cx - self.radius // 3, cy - self.radius // 3), max(2, self.radius // 3))
+        r = self.radius
+        pygame.draw.circle(surface, EDGE, (cx,cy), r+1)
+        pygame.draw.circle(surface, self.colour, (cx,cy), r)
+        pygame.draw.arc(surface, SNOW, (cx-r+1,cy-r+1,2*r-2,2*r-2), .15, 2.8, 1)
+        polygon(surface, PLUM, [(cx-r*.6,cy+r*.5),(cx+r*.6,cy+r*.18),(cx+r*.53,cy+r*.69),(cx,cy+r*.84)], None)
+        pygame.draw.circle(surface, SNOW, (cx-r//3,cy-r//3), max(1,r//4))
 
 
 class Cannon(Hazard):
@@ -527,14 +546,26 @@ class Cannon(Hazard):
 
     def draw(self, surface, cam, art, t):
         r = self.rect.move(-cam[0], -cam[1])
-        pygame.draw.rect(surface, (50, 48, 58), r.inflate(-4, -4), border_radius=6)
-        pygame.draw.rect(surface, INK, r.inflate(-4, -4), 2, border_radius=6)
+        body = r.inflate(-5, -5)
+        emitter(surface, body)
         kick = int(self.recoil * 5)
-        mouth = (r.centerx + self.dx * (14 - kick), r.centery + self.dy * (14 - kick))
-        pygame.draw.circle(surface, (30, 28, 36), mouth, 11)
-        pygame.draw.circle(surface, INK, mouth, 11, 2)
-        if self.timer < 0.4 and int(t * 16) % 2:
-            pygame.draw.circle(surface, GOLD, r.center, 5)
+        mouth = (r.centerx + self.dx * (12-kick), r.centery + self.dy * (12-kick))
+        pygame.draw.circle(surface, EDGE, mouth, 13)
+        pygame.draw.circle(surface, STEEL, mouth, 11)
+        pygame.draw.circle(surface, (30,28,36), mouth, 8)
+        if self.recoil:
+            pygame.draw.arc(surface, SNOW, (mouth[0]-8,mouth[1]-8,16,16), 0, math.pi, 2)
+        elif self.timer < .4:
+            warning(surface, r.centerx, r.top-5)
+
+
+def emitter(surface, rect):
+    pygame.draw.rect(surface, EDGE, rect, border_radius=5)
+    pygame.draw.rect(surface, (60,58,70), rect.inflate(-4,-4), border_radius=4)
+    x, y = rect.topleft
+    pygame.draw.lines(surface, STEEL, False, [(x+3,y+rect.h-6),(x+3,y+6),(x+6,y+3),(rect.right-6,y+3)])
+    for dx in (8,13,18):
+        pygame.draw.line(surface, EDGE, (x+dx,y+rect.h-8), (x+dx+3,y+rect.h-15), 2)
 
 
 class Laser(Hazard):
@@ -595,27 +626,33 @@ class Laser(Hazard):
 
     def draw(self, surface, cam, art, t):
         r = self.rect.move(-cam[0], -cam[1])
-        pygame.draw.rect(surface, (60, 58, 70), r.inflate(-8, -8), border_radius=5)
-        pygame.draw.rect(surface, INK, r.inflate(-8, -8), 2, border_radius=5)
+        emitter(surface, r.inflate(-4,-4))
         lens = BLOOD if (self.firing or self.warning) else (90, 40, 50)
         lens_at = (r.centerx + self.dx * 10, r.centery + self.dy * 10)
+        pygame.draw.circle(surface, EDGE, lens_at, 8)
         pygame.draw.circle(surface, lens, lens_at, 6)
-        if (self.firing or self.warning) and getattr(art, "colorblind", False):
+        if self.firing or self.warning:
             pygame.draw.circle(surface, (255, 255, 255), lens_at, 9, 2)    # armed, without relying on red
+        if self.warning:
+            warning(surface, lens_at[0], min(r.top, lens_at[1]-10))
         if self.beam is None:
             return
         b = self.beam.move(-cam[0], -cam[1])
+        if not b.width or not b.height:
+            return
         if self.firing:
-            glow = b.inflate(10 if self.dy else 0, 10 if self.dx else 0)
-            shade = pygame.Surface(glow.size, pygame.SRCALPHA)
-            shade.fill((255, 40, 70, 90))
-            surface.blit(shade, glow.topleft)
+            pygame.draw.rect(surface, EDGE, b.inflate(6 if self.dy else 0, 6 if self.dx else 0))
             pygame.draw.rect(surface, (255, 70, 90), b)
             core = b.inflate(-8 if self.dy else 0, -8 if self.dx else 0)
             pygame.draw.rect(surface, (255, 230, 235), core)
-        elif self.warning and int(t * 24) % 2:
-            thin = b.inflate(-10 if self.dy else 0, -10 if self.dx else 0)
-            pygame.draw.rect(surface, (255, 80, 100), thin)
+        elif self.warning:
+            length = b.width if self.dx else b.height
+            for offset in range(0, length, 20):
+                end = min(offset + 11, length)
+                start_point = (b.left + offset, b.centery) if self.dx else (b.centerx, b.top + offset)
+                end_point = (b.left + end, b.centery) if self.dx else (b.centerx, b.top + end)
+                pygame.draw.line(surface, INK, start_point, end_point, 5)
+                pygame.draw.line(surface, GOLD, start_point, end_point, 2)
 
 
 class KeyItem:
@@ -628,10 +665,14 @@ class KeyItem:
     def draw(self, surface, cam, art, t):
         if self.taken:
             return
-        x, y = self.rect.x - cam[0], self.rect.y - cam[1] + int(math.sin(t * 3) * 4)
+        bob = 0 if getattr(art, "reduce_motion", False) else int(math.sin(t * 3) * 4)
+        x, y = self.rect.x - cam[0], self.rect.y - cam[1] + bob
         pygame.draw.circle(surface, INK, (x + 12, y + 8), 9)
         pygame.draw.circle(surface, GOLD, (x + 12, y + 8), 7)
         pygame.draw.circle(surface, INK, (x + 12, y + 8), 3)
+        pygame.draw.rect(surface, EDGE, (x + 8, y + 12, 8, 16))
+        pygame.draw.rect(surface, EDGE, (x + 13, y + 20, 8, 8))
         pygame.draw.rect(surface, GOLD, (x + 10, y + 14, 4, 14))
+        pygame.draw.line(surface, SNOW, (x+10,y+16), (x+10,y+24))
         pygame.draw.rect(surface, GOLD, (x + 14, y + 22, 5, 3))
         pygame.draw.rect(surface, GOLD, (x + 14, y + 26, 4, 2))

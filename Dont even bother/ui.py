@@ -8,6 +8,7 @@ import pygame
 
 from settings import PAPER, MUTED, INK, BLOOD, WHITE, DIM, GOLD
 from graphics import draw_text, render_text
+from look import focus_rail, draw_mark, BLACK, EDGE, DRY, RAISED
 from utils import damp
 
 
@@ -31,7 +32,7 @@ class MenuItem:
 
 
 class Menu:
-    def __init__(self, items, center, spacing=64, width=460, size=36, align="center", accent=BLOOD):
+    def __init__(self, items, center, spacing=64, width=460, size=36, align="center", accent=BLOOD, columns=1, gap=24, buttons=False):
         self.items = items
         self.center = center
         self.spacing = spacing
@@ -39,6 +40,9 @@ class Menu:
         self.size = size
         self.align = align
         self.accent = accent
+        self.buttons = buttons          # dialog style: every row is a raised button, the focused one red
+        self.columns = columns          # items run down the first column, then the next; up/down stay linear
+        self.gap = gap
         self.index = 0
         self.time = 0.0
         self.dragging = False
@@ -88,6 +92,15 @@ class Menu:
                 self._adjust(item, -1, audio)
             if controls.consume("right"):
                 self._adjust(item, 1, audio)
+        elif self.columns > 1:
+            side = int(controls.consume("right")) - int(controls.consume("left"))
+            rows = math.ceil(len(self.items) / self.columns)
+            other = self.index + side * rows
+            if side and 0 <= other < len(self.items) and self.items[other].enabled:
+                self.index = other
+                item = self.current
+                if audio:
+                    audio.play("ui_move")
         if controls.consume("confirm") and item.enabled:
             if item.kind == "toggle":
                 self._adjust(item, 1, audio)
@@ -132,79 +145,85 @@ class Menu:
 
     # ------------------------------------------------------------ drawing
     def draw(self, surface, alpha=255, show_cursor=True):
-        """show_cursor=False dims the highlight, for when focus is elsewhere."""
+        """The focused row is a red block with a black label, a double focus rail and a wedge. Other rows are
+        paper labels on the scene. show_cursor=False keeps the choice visible (a dry outline) while focus is
+        elsewhere. Rows are square, at least 44 high, and the hit area never moves with decoration."""
         cx, cy = self.center
-        top = cy - (len(self.items) - 1) * self.spacing / 2
+        rows = -(-len(self.items) // self.columns)
+        top = cy - (rows - 1) * self.spacing / 2
+        faded = alpha < 250
+        target = pygame.Surface(surface.get_size(), pygame.SRCALPHA) if faded else surface
         for i, item in enumerate(self.items):
-            y = int(top + i * self.spacing)
-            a = item.anim
-            row = pygame.Rect(0, 0, self.width, self.spacing - 10)
-            row.center = (cx, y)
+            col, line = divmod(i, rows)
+            y = int(top + line * self.spacing)
+            row = pygame.Rect(0, 0, self.width, max(44, min(self.spacing - 2, self.spacing - 6)))
+            row.center = (int(cx + (col - (self.columns - 1) / 2) * (self.width + self.gap)), y)
             item.rect = row
-            # highlight bar: a slanted blade shape that slides in
-            if a > 0.02 and show_cursor:
-                w = int(row.width * (0.55 + 0.45 * a))
-                bar = pygame.Surface((w, row.height), pygame.SRCALPHA)
-                slant = 16
-                pts = [(slant, 0), (w, 0), (w - slant, row.height), (0, row.height)]
-                pygame.draw.polygon(bar, (*self.accent, int(220 * a * alpha / 255)), pts)
-                bar_x = row.centerx - w // 2
-                surface.blit(bar, (bar_x, row.y))
-
-            # The arrow sits beside the row, not beside the bar: the bar grows as
-            # the highlight slides in, so following it dragged the arrow through
-            # the text. Only the selected row gets one, so a half-faded row on the
-            # way out never leaves a second arrow behind.
-            if i == self.index and show_cursor:
-                bob = math.sin(self.time * 6) * 3
-                ax = row.left - 22 + bob
-                pygame.draw.polygon(surface, PAPER, [(ax, y - 9), (ax + 12, y), (ax, y + 9)])
-
-            colour = PAPER if item.enabled else DIM
-            if not item.enabled:
-                colour = DIM
-            elif a < 0.5:
-                colour = MUTED if self.align == "split" else PAPER
-            size = self.size
-            if item.kind == "button" and self.align == "center":
-                draw_text(surface, item.label, (cx, y), size, WHITE if a > 0.5 else colour, "display",
-                          alpha=alpha, scale=1.0 + 0.06 * a)
-                if item.hint:       # e.g. a locked entry saying what it's waiting for
-                    draw_text(surface, item.hint, (cx, y + size // 2 + 4), max(12, size - 20), GOLD,
-                              "body", bold=True, alpha=alpha)
+            focused = i == self.index and show_cursor and item.enabled
+            chosen = i == self.index and not show_cursor
+            if self.buttons:
+                pygame.draw.rect(target, BLACK, row.move(5, 6))
+                pygame.draw.rect(target, BLOOD if focused else RAISED, row)
+                if focused:
+                    focus_rail(target, row, on_paper=True)
+                fg = INK if focused else (PAPER if item.enabled else EDGE)
+            elif focused:
+                pygame.draw.rect(target, BLOOD, row)
+                focus_rail(target, row)
+                fg = INK
             else:
-                draw_text(surface, item.label, (row.left + 26, y), size, WHITE if a > 0.5 else colour,
-                          "body", anchor="midleft", bold=True, alpha=alpha)
+                if chosen:
+                    pygame.draw.rect(target, EDGE, row, 2)
+                fg = PAPER if item.enabled else EDGE
+            if self.align == "center" and item.kind == "button":
+                draw_text(target, item.label, (row.centerx, y - (7 if item.hint else 0)), self.size, fg, "display")
+                if item.hint:       # e.g. a locked entry saying what it's waiting for
+                    draw_text(target, item.hint, (row.centerx, y + self.size // 2 - 2), max(14, self.size - 18),
+                              INK if focused else GOLD, "body", bold=True)
+            else:
+                draw_text(target, item.label, (row.left + (46 if focused else 26), y), self.size, fg,
+                          "body", anchor="midleft", bold=True)
                 if item.kind == "slider":
-                    self._draw_slider(surface, item, row, y, alpha)
+                    self._draw_slider(target, item, row, y, fg, focused)
                 elif item.kind == "toggle":
-                    self._draw_toggle(surface, item, row, y, alpha)
+                    self._draw_toggle(target, item, row, y, fg, focused)
                 elif item.hint:
-                    draw_text(surface, item.hint, (row.right - 26, y), size - 10, MUTED, "body",
-                              anchor="midright", alpha=alpha)
+                    draw_text(target, item.hint, (row.right - 26, y), max(14, self.size - 7), fg if focused else MUTED,
+                              "mono", anchor="midright", bold=True)
+            if not item.enabled:
+                draw_mark(target, "lock", row.right - 30, y, 20, EDGE, BLACK)
+        if faded:
+            target.set_alpha(alpha)
+            surface.blit(target, (0, 0))
 
-    def _draw_slider(self, surface, item, row, y, alpha):
+    def _draw_slider(self, surface, item, row, y, fg, focused):
         value = item.get()
-        bar = pygame.Rect(0, 0, 220, 10)
-        bar.midright = (row.right - 90, y)
+        bar = pygame.Rect(0, 0, 220, 12)
+        bar.midright = (row.right - 100, y)
         item.bar_rect = bar
-        pygame.draw.rect(surface, INK, bar.inflate(4, 4), border_radius=6)
-        pygame.draw.rect(surface, DIM, bar, border_radius=5)
+        pygame.draw.rect(surface, BLACK, bar.inflate(6, 6))
+        pygame.draw.rect(surface, DRY if not focused else RAISED, bar)
         fill = bar.copy()
         fill.width = int(bar.width * value)
-        pygame.draw.rect(surface, PAPER, fill, border_radius=5)
-        pygame.draw.circle(surface, WHITE, (bar.left + fill.width, y), 10)
-        pygame.draw.circle(surface, INK, (bar.left + fill.width, y), 10, 2)
-        draw_text(surface, f"{int(round(value * 100))}%", (row.right - 24, y), self.size - 8, PAPER, "body",
-                  anchor="midright", alpha=alpha)
+        pygame.draw.rect(surface, PAPER, fill)
+        knob = pygame.Rect(0, 0, 14, 26)
+        knob.center = (bar.left + fill.width, y)
+        pygame.draw.rect(surface, PAPER, knob)
+        pygame.draw.rect(surface, BLACK, knob, 2)
+        draw_text(surface, f"{int(round(value * 100))}%", (row.right - 22, y), max(16, self.size - 8), fg, "mono",
+                  anchor="midright", bold=True)
 
-    def _draw_toggle(self, surface, item, row, y, alpha):
+    def _draw_toggle(self, surface, item, row, y, fg, focused):
+        """A square switch with the word on it, so state is never colour alone."""
         on = item.get()
-        pill = pygame.Rect(0, 0, 76, 32)
-        pill.midright = (row.right - 24, y)
-        pygame.draw.rect(surface, (60, 180, 110) if on else DIM, pill, border_radius=16)
-        knob_x = pill.right - 16 if on else pill.left + 16
-        pygame.draw.circle(surface, WHITE, (knob_x, y), 12)
-        label = render_text("ON" if on else "OFF", 16, WHITE, "body", True)
-        lx = pill.left + 12 if on else pill.right - 12 - label.get_width()
-        surface.blit(label, (lx, y - label.get_height() // 2))
+        sw = pygame.Rect(0, 0, 96, 34)
+        sw.midright = (row.right - 22, y)
+        pygame.draw.rect(surface, BLACK, sw.inflate(6, 6))
+        pygame.draw.rect(surface, PAPER if on else RAISED, sw)
+        pygame.draw.rect(surface, EDGE, sw, 2)
+        half = pygame.Rect(0, 0, 46, 30)
+        half.center = (sw.right - 25, y) if on else (sw.left + 25, y)
+        pygame.draw.rect(surface, INK if on else DRY, half)
+        draw_text(surface, "ON" if on else "OFF", (half.centerx, y), 18, PAPER if on else MUTED, "mono", bold=True)
+        if on:
+            draw_mark(surface, "check", sw.left + 20, y, 18, INK, None)

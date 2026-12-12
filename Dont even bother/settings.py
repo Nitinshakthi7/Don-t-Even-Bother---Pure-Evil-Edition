@@ -190,19 +190,19 @@ CAMERA_SMOOTH = 7.0
 MAX_DEATH_MARKERS = 400
 
 # ---------------------------------------------------------------- colours
-INK = (14, 11, 20)
-NIGHT = (22, 18, 32)
-PAPER = (244, 238, 228)
+INK = (12, 11, 13)
+NIGHT = (23, 22, 24)
+PAPER = (255, 241, 213)
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
-BLOOD = (214, 36, 56)
-DARK_BLOOD = (110, 10, 26)
+BLOOD = (255, 81, 69)
+DARK_BLOOD = (151, 42, 41)
 EMBER = (255, 122, 48)
-GOLD = (255, 204, 77)
+GOLD = (237, 190, 97)
 TOXIC = (120, 255, 150)
 ICE = (120, 210, 255)
-MUTED = (140, 132, 160)
-DIM = (80, 74, 96)
+MUTED = (193, 185, 170)
+DIM = (149, 140, 129)
 STEEL = (206, 208, 220)
 STEEL_DARK = (116, 118, 136)
 
@@ -287,6 +287,7 @@ DEFAULT_SETTINGS = {
     "show_timer": True,
     "death_markers": True,
     "film_grain": True,
+    "reduce_motion": False,         # Settings > Accessibility: no shake, flash, glitch, pulse, wipe or animated grain
     "streamer_mode": False,
     "auto_hop": True,
     "show_hitboxes": False,         # pause menu: outline the player and what can kill you

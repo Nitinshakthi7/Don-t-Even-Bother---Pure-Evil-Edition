@@ -4,7 +4,9 @@
 # Nothing here needs an image file, so the game looks crisp at any size.
 
 import math
+import os
 import random
+import sys
 from collections import OrderedDict
 
 import pygame
@@ -12,23 +14,58 @@ import pygame
 from settings import (LOW_FX, TILE, VIRTUAL_W, VIRTUAL_H, STEEL, STEEL_DARK, INK, PAPER, WHITE,
                       BLOOD, GOLD)
 from utils import lerp_colour
+import world_art
 
 # ------------------------------------------------------------------ fonts & text
-FONT_FACES = {
-    "body": "bahnschrift,segoeui,helveticaneue,arial",
-    "display": "impact,bahnschrift,arialblack,arial",
-    "mono": "consolas,menlo,couriernew",
-}
+def _faces():
+    """Installed-system families only, in the design system's per-OS order (nothing is bundled).
+    pygame uses the first one that exists; its own default face is the last resort."""
+    if sys.platform == "darwin":
+        return {"body": "arial,helveticaneue,helvetica",
+                "display": "impact,helveticaneuecondensed,helvetica",
+                "mono": "menlo,monaco,couriernew"}
+    if sys.platform.startswith("win"):
+        return {"body": "arial,segoeui,tahoma",
+                "display": "impact,arialnarrow,arial",
+                "mono": "consolas,couriernew"}
+    return {"body": "liberationsans,dejavusans,notosans,arial",
+            "display": "dejavusanscondensed,liberationsansnarrow,dejavusans",
+            "mono": "dejavusansmono,liberationmono,couriernew"}
+
+
+FONT_FACES = _faces()
 
 _fonts = {}
 _text_cache = OrderedDict()
+
+
+# pygame's name lookup on Windows can return Arial Narrow for "arial", so installed Windows faces are
+# opened by their system file names first. Nothing is bundled: these are the files Windows already has.
+_WIN_FILES = {"arial": ("arial.ttf", "arialbd.ttf"), "segoeui": ("segoeui.ttf", "segoeuib.ttf"),
+              "tahoma": ("tahoma.ttf", "tahomabd.ttf"), "impact": ("impact.ttf", "impact.ttf"),
+              "arialnarrow": ("arialn.ttf", "arialnb.ttf"), "consolas": ("consola.ttf", "consolab.ttf"),
+              "couriernew": ("cour.ttf", "courbd.ttf")}
+
+
+def _system_file(names, bold):
+    if not sys.platform.startswith("win"):
+        return None
+    base = os.path.join((os.environ.get("WINDIR") or "C:/Windows"), "Fonts")
+    for name in names.split(","):
+        pair = _WIN_FILES.get(name)
+        if pair:
+            path = os.path.join(base, pair[1 if bold else 0])
+            if os.path.exists(path):
+                return path
+    return None
 
 
 def font(size, kind="body", bold=False):
     key = (size, kind, bold)
     if key not in _fonts:
         try:
-            _fonts[key] = pygame.font.SysFont(FONT_FACES[kind], size, bold=bold)
+            path = _system_file(FONT_FACES[kind], bold)
+            _fonts[key] = pygame.font.Font(path, size) if path else pygame.font.SysFont(FONT_FACES[kind], size, bold=bold)
         except Exception:
             _fonts[key] = pygame.font.Font(None, int(size * 1.3))
     return _fonts[key]
@@ -147,39 +184,23 @@ def make_grain_frames(count=4, w=VIRTUAL_W // 2, h=VIRTUAL_H // 2, alpha=15):
     return frames
 
 
-_PANEL_CACHE = OrderedDict()
-_PANEL_KEY = (255, 0, 255)
-
-
-def panel(surface, rect, fill=(18, 14, 26, 225), border=(255, 255, 255, 40), radius=14, width=2):
-    # Built once per look and reused: rasterising a rounded, bordered panel every frame was a large share of a menu.
-    key = (rect.size, tuple(fill), tuple(border) if border else None, radius, width)
-    shape = _PANEL_CACHE.get(key)
-    if shape is None:
-        fa = fill[3] if len(fill) > 3 else 255
-        if LOW_FX and fa >= 220:
-            # nearly opaque already: store it opaque with a colour key (RLE), which blits ~10x faster than a
-            # per-pixel-alpha panel. The border is blended into the fill so it looks the same.
-            shape = pygame.Surface(rect.size)
-            shape.fill(_PANEL_KEY)
-            pygame.draw.rect(shape, fill[:3], shape.get_rect(), border_radius=radius)
-            if border:
-                ba = (border[3] if len(border) > 3 else 255) / 255.0
-                bc = tuple(int(fill[i] + (border[i] - fill[i]) * ba) for i in range(3))
-                pygame.draw.rect(shape, bc, shape.get_rect(), width, border_radius=radius)
-            shape = fast(shape, alpha=False)
-            shape.set_colorkey(_PANEL_KEY, pygame.RLEACCEL)
-        else:
-            shape = pygame.Surface(rect.size, pygame.SRCALPHA)
-            pygame.draw.rect(shape, fill, shape.get_rect(), border_radius=radius)
-            if border:
-                pygame.draw.rect(shape, border, shape.get_rect(), width, border_radius=radius)
-            shape = fast(shape)
-        _PANEL_CACHE[key] = shape
-        if len(_PANEL_CACHE) > 96:
-            _PANEL_CACHE.popitem(last=False)
-    else:
-        _PANEL_CACHE.move_to_end(key)
+def panel(surface, rect, fill=(12, 11, 13, 240), border=(149, 140, 129), radius=0, width=2):
+    """Opaque backing in the ink palette. Callers pass their old translucent tints; they are mapped onto the
+    design's two surfaces (black, raised ink) so every screen inherits the look: text over scenery always gets
+    an opaque backing, rows and sheets have no radius (HUD backing keeps 3), and an accent border keeps its
+    colour while faint white edges become the control edge."""
+    fa = fill[3] if len(fill) > 3 else 255
+    base = (49, 47, 49) if sum(fill[:3]) / 3 > 28 else (12, 11, 13)
+    if sum(fill[:3]) > 40 and fill[0] > fill[1] + 25:       # a red-tinted fill (danger / Brutal) stays a dark red
+        base = (58, 22, 24)
+    shape = pygame.Surface(rect.size, pygame.SRCALPHA)
+    pygame.draw.rect(shape, (*base, 255 if fa >= 150 else fa), shape.get_rect(), border_radius=3 if 10 <= radius <= 12 else 0)
+    if border:
+        rgb = tuple(border[:3])
+        ba = border[3] if len(border) > 3 else 255
+        if ba < 100 or min(rgb) > 200:
+            rgb = (149, 140, 129)
+        pygame.draw.rect(shape, rgb, shape.get_rect(), width, border_radius=3 if 10 <= radius <= 12 else 0)
     surface.blit(shape, rect.topleft)
 
 
@@ -283,56 +304,11 @@ class TileArt:
     def __init__(self, theme):
         self.theme = theme
         self.spikes = {d: self._make_spike(d) for d in ("up", "down", "left", "right")}
-        self.saw_frames = {}
 
     # blocks ---------------------------------------------------------------
     def draw_block(self, surface, x, y, neighbours, seed, cracked=False):
         """Draw one 40x40 block. neighbours = (up, down, left, right) solid flags."""
-        up, down, left, right = neighbours
-        t = self.theme
-        rng = random.Random(seed)
-        # chamfer the outside corners slightly for a softer, hand-made look
-        c = 5
-        pts = [
-            (x + (c if not up and not left else 0), y),
-            (x + TILE - (c if not up and not right else 0), y),
-            (x + TILE, y + (c if not up and not right else 0)),
-            (x + TILE, y + TILE - (c if not down and not right else 0)),
-            (x + TILE - (c if not down and not right else 0), y + TILE),
-            (x + (c if not down and not left else 0), y + TILE),
-            (x, y + TILE - (c if not down and not left else 0)),
-            (x, y + (c if not up and not left else 0)),
-        ]
-        pygame.draw.polygon(surface, t["block"], pts)
-        # texture: a few stones / rivets
-        for _ in range(3):
-            w = rng.randint(6, 14)
-            h = rng.randint(4, 8)
-            px = x + rng.randint(3, TILE - w - 3)
-            py = y + rng.randint(12 if not up else 4, TILE - h - 3)
-            pygame.draw.rect(surface, t["block_detail"], (px, py, w, h), border_radius=2)
-        # shading on exposed sides
-        if not down:
-            pygame.draw.rect(surface, t["block_dark"], (x + (c if not left else 0), y + TILE - 6,
-                                                        TILE - (c if not left else 0) - (c if not right else 0), 6))
-        if not left:
-            pygame.draw.line(surface, t["block_dark"], (x, y + c), (x, y + TILE - c), 3)
-        if not right:
-            pygame.draw.line(surface, t["block_dark"], (x + TILE - 2, y + c), (x + TILE - 2, y + TILE - c), 3)
-        # top cap (grass / moss / hazard paint / lava crust depending on theme)
-        if not up:
-            cap_l = x + (c if not left else 0)
-            cap_w = TILE - (c if not left else 0) - (c if not right else 0)
-            pygame.draw.rect(surface, t["block_top"], (cap_l, y, cap_w, 8))
-            pygame.draw.line(surface, lerp_colour(t["block_top"], WHITE, 0.35), (cap_l, y), (cap_l + cap_w - 1, y), 2)
-            for _ in range(rng.randint(1, 3)):
-                dx = rng.randint(2, TILE - 8)
-                pygame.draw.rect(surface, t["block_top"], (x + dx, y + 8, rng.randint(3, 6), rng.randint(2, 6)),
-                                 border_radius=2)
-        if cracked:
-            crack = lerp_colour(t["block_dark"], INK, 0.5)
-            pygame.draw.lines(surface, crack, False, [(x + 8, y + 10), (x + 16, y + 20), (x + 12, y + 30), (x + 20, y + 38)], 2)
-            pygame.draw.lines(surface, crack, False, [(x + 30, y + 9), (x + 24, y + 18), (x + 32, y + 26)], 2)
+        world_art.rock(surface, x, y, self.theme, neighbours, seed, cracked)
 
     def make_block_surface(self, neighbours, seed, cracked=False):
         surf = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
@@ -342,74 +318,20 @@ class TileArt:
     # spikes ---------------------------------------------------------------
     def _make_spike(self, direction):
         surf = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
-        base_y = TILE
-        height = 24
-        for i in range(2):
-            left = 2 + i * 18
-            tip = (left + 9, base_y - height)
-            bl, br = (left, base_y), (left + 18, base_y)
-            pygame.draw.polygon(surf, STEEL, [bl, tip, br])
-            pygame.draw.polygon(surf, STEEL_DARK, [(left + 9, base_y), tip, br])
-            pygame.draw.line(surf, WHITE, (left + 3, base_y - 4), (tip[0] - 1, tip[1] + 4), 1)
-            pygame.draw.polygon(surf, INK, [bl, tip, br], 2)
-            pygame.draw.circle(surf, BLOOD, (tip[0], tip[1] + 3), 2)
+        world_art.teeth(surf)
         angle = {"up": 0, "down": 180, "left": 90, "right": -90}[direction]
         return pygame.transform.rotate(surf, angle)
 
     # saws -----------------------------------------------------------------
     def saw_frame(self, radius, angle):
-        """Rotated saw images are cached in 10 degree steps."""
-        key = (radius, int(angle % 360) // 10)
-        frame = self.saw_frames.get(key)
-        if frame is None:
-            base = self.saw_frames.get((radius, "base"))
-            if base is None:
-                base = self._make_saw(radius)
-                self.saw_frames[(radius, "base")] = base
-            frame = pygame.transform.rotate(base, -key[1] * 10)
-            self.saw_frames[key] = frame
-        return frame
-
-    def _make_saw(self, radius):
-        size = radius * 2 + 8
-        surf = pygame.Surface((size, size), pygame.SRCALPHA)
-        c = size / 2
-        teeth = 12
-        pts = []
-        for i in range(teeth * 2):
-            a = math.pi * i / teeth
-            r = radius + 4 if i % 2 == 0 else radius - 5
-            pts.append((c + math.cos(a) * r, c + math.sin(a) * r))
-        pygame.draw.polygon(surf, STEEL, pts)
-        pygame.draw.polygon(surf, INK, pts, 2)
-        pygame.draw.circle(surf, STEEL_DARK, (c, c), radius - 9)
-        pygame.draw.circle(surf, lerp_colour(STEEL, WHITE, 0.3), (c, c), radius - 12, 2)
-        for i in range(3):
-            a = i * math.tau / 3
-            pygame.draw.circle(surf, INK, (c + math.cos(a) * radius * 0.45, c + math.sin(a) * radius * 0.45), 3)
-        pygame.draw.circle(surf, BLOOD, (c, c), 6)
-        pygame.draw.circle(surf, INK, (c, c), 6, 2)
-        return surf
+        return world_art.saw_frame(radius, int(angle % 360) // 10)
 
 
 def draw_door(surface, rect, t, accent, open_amount=0.0):
-    """The exit door. Real and fake doors use exactly the same drawing. Of course."""
-    x, y, w, h = rect
-    frame = (50, 40, 58)
-    pygame.draw.rect(surface, frame, (x - 4, y - 4, w + 8, h + 4), border_top_left_radius=22, border_top_right_radius=22)
-    inner = pygame.Rect(x, y, w, h)
-    pygame.draw.rect(surface, (10, 6, 16), inner, border_top_left_radius=18, border_top_right_radius=18)
-    # swirling portal light
-    cx, cy = inner.centerx, inner.centery + 4
-    for i in range(5):
-        phase = t * 2.2 + i * 1.3
-        r = int(8 + i * 3 + math.sin(phase) * 2)
-        col = lerp_colour(accent, WHITE, 0.15 * (4 - i))
-        pygame.draw.ellipse(surface, col, (cx - r * 0.7, cy - r, r * 1.4, r * 2), 2)
-    pygame.draw.ellipse(surface, lerp_colour(accent, WHITE, 0.6), (cx - 4, cy - 7, 8, 14))
-    # sign above the door
-    pygame.draw.rect(surface, GOLD, (x + w // 2 - 12, y - 16, 24, 9), border_radius=3)
-    pygame.draw.rect(surface, INK, (x + w // 2 - 12, y - 16, 24, 9), 1, border_radius=3)
+    """The same cut paper print for a real or false exit."""
+    sign = world_art.exit_print(surface, rect, accent, open_amount)
+    pygame.draw.rect(surface, world_art.SNOW, sign, border_radius=2)
+    draw_text(surface, "EXIT", sign.center, max(8, sign.h - 1), world_art.EDGE, "mono", bold=True)
 
 
 # ------------------------------------------------------------------ backgrounds

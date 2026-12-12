@@ -184,6 +184,8 @@ class SaveManager:
         self.level_count = level_count
         self.unlock_all = unlock_all
         self.dirty = False
+        self.recovery = None
+        self.write_blocked = False
         self.data = self._fresh_data()
         self.load()
 
@@ -244,6 +246,8 @@ class SaveManager:
             with open(self.path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except OSError:
+            self.recovery = ("The save could not be read.", None)
+            self.write_blocked = True
             print(f"[save] Could not read '{self.path}', starting fresh.")
             return NOTHING
         except ValueError:
@@ -349,6 +353,8 @@ class SaveManager:
 
     def _start_fresh(self, problem):
         backup = self._backup()
+        self.recovery = (f"The save {problem}.", backup)
+        self.write_blocked = backup is None
         self.data = self._fresh_data()
         kept = f" Kept a copy at '{backup}'." if backup else ""
         print(f"[save] '{self.path}' {problem}, starting fresh.{kept}")
@@ -379,11 +385,15 @@ class SaveManager:
                                             "completed": raw.get("game_completed", False)}
             self.dirty = True
         else:
-            self._backup()        # v1 or unknown (maybe a newer build's save): keep it before it's overwritten
+            backup = self._backup()  # v1 or unknown (possibly from a newer build)
+            self.recovery = ("The save uses an unsupported format. Lifetime deaths were retained.", backup)
+            self.write_blocked = backup is None
             self.dirty = True     # only lifetime deaths survive
 
     def save(self):
         """Write to a temp file first, then swap it in, so a crash can't corrupt the save."""
+        if self.write_blocked:
+            return
         store = browser_store()
         if store is not None:
             try:

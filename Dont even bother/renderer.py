@@ -3,18 +3,20 @@
 #
 # Ground tiles and plain spikes never change, so they are drawn once into
 # "pages" (1024x1024 images) the first time the camera sees them. Long
-# levels therefore cost no more per frame than short ones. Blood stains are
-# painted onto pages the same way.
+# levels therefore cost no more per frame than short ones. Stains use smaller
+# sparse tiles on a separate layer.
 
 import math
+from collections import OrderedDict
 
 import pygame
 
 from settings import TILE, VIRTUAL_W, VIRTUAL_H, THEMES, BLOOD, GOLD, INK, LOW_FX
-from graphics import TileArt, Background, make_light_mask, draw_text, fast
+from graphics import TileArt, make_light_mask, draw_text, fast
 from particles import AmbientField
 from traps import CrumbleBlock
 from utils import spot_cells
+from world_art import EDGE, SNOW, WorldBackdrop, polygon
 
 PAGE = 1024
 
@@ -25,7 +27,9 @@ class LevelArt(TileArt):
     def __init__(self, theme, world):
         super().__init__(theme)
         self.world = world
-        self._block_cache = {}
+        self._block_cache = OrderedDict()
+        self.group_cells = {}
+        self.reduce_motion = False
 
     def neighbours(self, col, row):
         w = self.world
@@ -34,22 +38,33 @@ class LevelArt(TileArt):
 
     def block_image(self, block):
         cracked = isinstance(block, CrumbleBlock) and block.cracked
-        key = (block.col, block.row, cracked)
+        neighbours = self.neighbours(block.col, block.row)
+        if block.group and (block.group.ox or block.group.oy):
+            cells = self.group_cells.get(block.group, ())
+            x, y = block.rect.topleft
+            neighbours = tuple((x + dx, y + dy) in cells
+                               for dx, dy in ((0, -TILE), (0, TILE), (-TILE, 0), (TILE, 0)))
+        if isinstance(block, CrumbleBlock) and block.falling:
+            neighbours = (False,) * 4
+        key = (block.col, block.row, neighbours, cracked)
         img = self._block_cache.get(key)
         if img is None:
-            img = self.make_block_surface(self.neighbours(block.col, block.row), block.col * 7919 + block.row * 104729,
+            img = self.make_block_surface(neighbours, block.col * 7919 + block.row * 104729,
                                           cracked)
             self._block_cache[key] = img
+            if len(self._block_cache) > 256:
+                self._block_cache.popitem(last=False)
+        self._block_cache.move_to_end(key)
         return img
 
 
 class PagedLayer:
     """A huge transparent image split into pages that are only created when needed."""
 
-    def __init__(self, width, height, painter=None):
+    def __init__(self, width, height, painter):
         self.width, self.height = width, height
         self.painter = painter            # fills a fresh page (for baked tiles)
-        self.pages = {}
+        self.pages = OrderedDict()
 
     # A tile page is ~95% empty and has no partially transparent pixels, so on
     # the web it is stored with a colour key instead of per-pixel alpha: SDL
@@ -65,58 +80,64 @@ class PagedLayer:
         packed.set_colorkey(self.KEY, pygame.RLEACCEL)
         return packed
 
-    def page(self, px, py, create=True):
+    def page(self, px, py):
         key = (px, py)
         surf = self.pages.get(key)
-        if surf is None and create:
+        if surf is None:
             surf = fast(pygame.Surface((PAGE, PAGE), pygame.SRCALPHA))
-            if self.painter:
-                self.painter(surf, px * PAGE, py * PAGE)
-                # only the baked tile pages qualify; stains are soft-edged
-                if LOW_FX:
-                    surf = self._pack(surf)
+            self.painter(surf, px * PAGE, py * PAGE)
+            if LOW_FX:
+                surf = self._pack(surf)
             self.pages[key] = surf
+            if len(self.pages) > 16:
+                self.pages.popitem(last=False)
+        if surf is not None:
+            self.pages.move_to_end(key)
         return surf
 
-    def draw(self, surface, cam, create=True):
+    def draw(self, surface, cam):
         cx, cy = cam
         for py in range(max(0, cy // PAGE), (cy + VIRTUAL_H) // PAGE + 1):
             for px in range(max(0, cx // PAGE), (cx + VIRTUAL_W) // PAGE + 1):
                 if px * PAGE >= self.width or py * PAGE >= self.height:
                     continue
-                surf = self.page(px, py, create)
+                surf = self.page(px, py)
                 if surf is not None:
                     surface.blit(surf, (px * PAGE - cx, py * PAGE - cy))
 
 
 class StainLayer:
-    """Blood that stays on the level, kept as small tiles that only exist where some fell."""
+    """Sparse local impact tiles. A mark can cross a tile seam without being cut off."""
+    SIZE = 32
 
-    SIZE = 32          # small, so what is drawn each frame is about the size of the blood itself
+    def __init__(self):
+        self.tiles = OrderedDict()
 
-    def __init__(self, width, height):
-        self.width, self.height = width, height
-        self.tiles = {}
-
-    def splat(self, x, y, dark, color, r):
-        S = self.SIZE
-        for ty in range(max(0, (y - r) // S), (y + r) // S + 1):
-            for tx in range(max(0, (x - r) // S), (x + r) // S + 1):
-                tile = self.tiles.get((tx, ty))
+    def splat(self, x, y, dark, color, radius):
+        size = self.SIZE
+        for ty in range(max(0, (y-radius)//size), (y+radius)//size+1):
+            for tx in range(max(0, (x-radius)//size), (x+radius)//size+1):
+                key = tx, ty
+                tile = self.tiles.get(key)
                 if tile is None:
-                    tile = fast(pygame.Surface((S, S), pygame.SRCALPHA))
-                    self.tiles[(tx, ty)] = tile
-                lx, ly = x - tx * S, y - ty * S
-                pygame.draw.circle(tile, (*dark, 220), (lx, ly), r)
-                pygame.draw.circle(tile, (*color, 200), (lx, ly), max(1, r - 2))
+                    tile = self.tiles[key] = pygame.Surface((size, size), pygame.SRCALPHA)
+                    if len(self.tiles) > 4096:
+                        self.tiles.popitem(last=False)
+                self.tiles.move_to_end(key)
+                lx, ly = x-tx*size, y-ty*size
+                r = radius
+                polygon(tile, (*dark, 185), [(lx-r,ly),(lx,ly-r),(lx+r,ly-1),(lx+r//3,ly+r)], None)
+                pygame.draw.line(tile, (*color, 175), (lx-r//2,ly-1), (lx+r//2,ly+1), 2)
 
     def draw(self, surface, cam):
-        S = self.SIZE
-        cx, cy = int(cam[0]), int(cam[1])
-        for (tx, ty), tile in self.tiles.items():
-            x, y = tx * S - cx, ty * S - cy
-            if -S < x < VIRTUAL_W and -S < y < VIRTUAL_H:
-                surface.blit(tile, (x, y))
+        size = self.SIZE
+        cx, cy = cam
+        area = surface.get_rect()
+        for ty in range(max(0, cy//size), (cy+area.h)//size+1):
+            for tx in range(max(0, cx//size), (cx+area.w)//size+1):
+                tile = self.tiles.get((tx, ty))
+                if tile is not None:
+                    surface.blit(tile, (tx*size-cx, ty*size-cy))
 
 
 class WorldRenderer:
@@ -129,12 +150,12 @@ class WorldRenderer:
         self.force_dark = False       # the lights-out mutator: dark whatever the level says
         self.theme = THEMES[world.defn.theme]
         self.art = LevelArt(self.theme, world)
-        self.background = Background(self.theme, seed=world.defn.number * 17)
+        self.background = WorldBackdrop(world.defn.theme, self.theme, seed=world.defn.number * 17)
         self.ambient = AmbientField(VIRTUAL_W, VIRTUAL_H, self.theme["ambient"], count=45,
                                     rising=world.defn.theme in ("ruins", "abyss", "foundry", "neon"),
                                     seed=world.defn.number)
         self.static = PagedLayer(world.width, world.height, self._paint_static)
-        self.stains = StainLayer(world.width, world.height)
+        self.stains = StainLayer()
         self.light_mask = make_light_mask(190)
         self.darkness = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
         self._lit_patch = None        # LOW_FX: the lit square, cached per fade step
@@ -175,9 +196,10 @@ class WorldRenderer:
         # in tall levels the hills sink away as you climb
         climb = max(0, (self.world.height - VIRTUAL_H) - cam[1])
         self.background.draw(surface, cam[0], climb * 0.15)
-        self.ambient.draw(surface, cam[0], 0.25)
+        if not getattr(self.art, "reduce_motion", False):
+            self.ambient.draw(surface, cam[0], 0.25)
 
-    def draw_world(self, surface, cam, t):
+    def draw_world(self, surface, cam, t, ground_feedback=None):
         """Everything in the level except the player and particles."""
         w = self.world
         art = self.art
@@ -201,7 +223,7 @@ class WorldRenderer:
 
         self.static.draw(surface, cam)
         # fake walls get a faint shimmer every few seconds - the only hint you get
-        pulse = max(0.0, math.sin(t * 1.3)) ** 12
+        pulse = 0.28 if getattr(art, "reduce_motion", False) else max(0.0, math.sin(t * 1.3)) ** 12
         if pulse > 0.05:
             shimmer = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
             shimmer.fill((255, 255, 255, int(28 * pulse)))
@@ -214,13 +236,24 @@ class WorldRenderer:
         for g in w.groups.values():
             if g.present and g.oy < 0 and g.box.bottom - g.oy >= w.height and g.box.bottom < w.height:
                 fill = pygame.Rect(g.box.left - cam[0], g.box.bottom - cam[1], g.box.width, w.height - g.box.bottom)
-                pygame.draw.rect(surface, self.theme["block_dark"], fill)
-                pygame.draw.line(surface, self.theme["block"], fill.topleft, fill.topright, 3)
+                clip = surface.get_clip()
+                surface.set_clip(clip.clip(fill))
+                left = max(0, (-fill.left) // TILE)
+                top = max(0, (-fill.top) // TILE)
+                for iy in range(top, min((fill.h + TILE - 1) // TILE, top + VIRTUAL_H // TILE + 2)):
+                    for ix in range(left, min((fill.w + TILE - 1) // TILE, left + VIRTUAL_W // TILE + 2)):
+                        art.draw_block(surface, fill.x + ix * TILE, fill.y + iy * TILE,
+                                       (True, True, ix > 0, (ix + 1) * TILE < fill.w), ix * 7919 + iy * 104729)
+                surface.set_clip(clip)
+        art.group_cells = {group: {member.rect.topleft for member in group.blocks if member.solid}
+                           for group in w.groups.values() if group.present and (group.ox or group.oy)}
         for b in w.blocks:
             if view.colliderect(b.rect) or isinstance(b, CrumbleBlock):
                 b.draw(surface, cam, art, t)
         self.stains.draw(surface, cam)
-        self._draw_wind(surface, cam, t)
+        if ground_feedback is not None:
+            ground_feedback(surface, cam)
+        self._draw_wind(surface, cam, 0 if art.reduce_motion else t)
         for obj in (*w.springs, *w.checkpoints, *w.doors, *w.arrows, *w.cannons, *w.lasers):
             if view.colliderect(obj.rect) or getattr(obj, "beam", None) is not None:
                 obj.draw(surface, cam, art, t)
@@ -238,11 +271,15 @@ class WorldRenderer:
             w.echo.draw(surface, cam, art, t)
 
     def _draw_padlock(self, surface, door):
-        cx, cy = door.centerx, door.centery + 6
-        pygame.draw.rect(surface, (230, 190, 60), (cx - 11, cy - 4, 22, 18), border_radius=4)
-        pygame.draw.rect(surface, (30, 20, 10), (cx - 11, cy - 4, 22, 18), 2, border_radius=4)
-        pygame.draw.arc(surface, (230, 190, 60), (cx - 8, cy - 16, 16, 20), 0, math.pi, 3)
-        pygame.draw.circle(surface, (30, 20, 10), (cx, cy + 4), 3)
+        cx, cy = door.centerx, door.centery + 7
+        shackle = pygame.Rect(cx - 8, cy - 15, 16, 19)
+        pygame.draw.arc(surface, EDGE, shackle.inflate(4, 4), 0, math.pi, 5)
+        pygame.draw.arc(surface, SNOW, shackle, 0, math.pi, 3)
+        body = pygame.Rect(cx - 11, cy - 4, 22, 17)
+        pygame.draw.rect(surface, EDGE, body, border_radius=3)
+        pygame.draw.rect(surface, GOLD, body.inflate(-4,-4), border_radius=2)
+        pygame.draw.circle(surface, EDGE, (cx, cy + 3), 2)
+        pygame.draw.line(surface, EDGE, (cx,cy+3), (cx,cy+8), 2)
 
     def _draw_wind(self, surface, cam, t):
         """Wind zones show drifting streaks in the direction they push."""
@@ -252,23 +289,31 @@ class WorldRenderer:
                 continue
             mag = max(1.0, (fx * fx + fy * fy) ** 0.5)
             ux, uy = fx / mag, fy / mag
-            tint = pygame.Surface(r.size, pygame.SRCALPHA)
-            tint.fill((200, 230, 255, 18))
-            surface.blit(tint, r.topleft)
+            clip = surface.get_clip()
+            surface.set_clip(clip.clip(r))
             for i in range(max(4, r.w * r.h // 9000)):
                 seed = (i * 7919) % 997
                 px = r.x + (seed * 37 + t * ux * 260) % max(1, r.w)
                 py = r.y + (seed * 53 + t * uy * 260) % max(1, r.h)
-                pygame.draw.line(surface, (220, 240, 255), (px, py), (px - ux * 18, py - uy * 18), 2)
+                tail = (px - ux * 18, py - uy * 18)
+                pygame.draw.line(surface, (127, 165, 177), tail, (px, py), 2)
+                pygame.draw.lines(surface, SNOW, False,
+                                  [(px - ux * 5 - uy * 4, py - uy * 5 + ux * 4), (px, py),
+                                   (px - ux * 5 + uy * 4, py - uy * 5 - ux * 4)])
+            surface.set_clip(clip)
 
     def draw_revealed(self, surface, cam, t):
         """Troll tiles the narrator gave away after you kept dying beside them: a pulsing gold
         outline and a "!" - the same gold as every other reveal. The trap itself is unchanged."""
-        width = 2 + int(max(0.0, math.sin(t * 5)) * 2)
+        width = 2 if self.art.reduce_motion else 2 + int(max(0.0, math.sin(t * 5)) * 2)
         for c, r, _ in self.revealed:
             sx, sy = c * TILE - cam[0], r * TILE - cam[1]
             if -TILE < sx < VIRTUAL_W and -TILE < sy < VIRTUAL_H:
-                pygame.draw.rect(surface, GOLD, (sx + 2, sy + 2, TILE - 4, TILE - 4), width, border_radius=6)
+                for x, y, dx, dy in ((sx+2, sy+2, 1, 1), (sx+37, sy+2, -1, 1),
+                                     (sx+2, sy+37, 1, -1), (sx+37, sy+37, -1, -1)):
+                    pts = [(x + dx * 8, y), (x, y), (x, y + dy * 8)]
+                    pygame.draw.lines(surface, EDGE, False, pts, width + 2)
+                    pygame.draw.lines(surface, GOLD, False, pts, width)
                 draw_text(surface, "!", (sx + TILE // 2, sy + TILE // 2), 26, GOLD, "display", shadow=INK)
 
     def set_heat(self, spots):
@@ -296,8 +341,10 @@ class WorldRenderer:
                 fresh = i == len(markers) - 1
                 size = 7 if fresh else 5
                 col = BLOOD if fresh else (150, 30, 44)
-                pygame.draw.line(surface, col, (sx - size, sy - size), (sx + size, sy + size), 3)
-                pygame.draw.line(surface, col, (sx - size, sy + size), (sx + size, sy - size), 3)
+                for d in (-1, 1):
+                    a, b = (sx - size, sy - size * d), (sx + size, sy + size * d)
+                    pygame.draw.line(surface, EDGE, a, b, 5)
+                    pygame.draw.line(surface, col, a, b, 2)
 
     @staticmethod
     def _outside(box, area):
